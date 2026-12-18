@@ -1,4 +1,3 @@
-// Currencies a wallet can hold. Amounts are kept to 2 decimal places for all of them.
 const SUPPORTED_CURRENCIES = {
   USD: 'US Dollar',
   EUR: 'Euro',
@@ -17,9 +16,6 @@ const CURRENCY_CODES = Object.keys(SUPPORTED_CURRENCIES);
 
 const DEFAULT_CURRENCY = 'USD';
 
-// Units per 1 USD, snapshot from open.er-api.com on 2026-12-18.
-// Used only when live rates can't be fetched (offline, API down) or
-// EXCHANGE_RATE_PROVIDER=static.
 const FALLBACK_RATES = {
   base: 'USD',
   updatedAt: '2026-12-18T00:02:31.000Z',

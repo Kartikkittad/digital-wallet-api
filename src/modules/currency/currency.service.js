@@ -3,8 +3,7 @@ const { exchangeRates: config } = require('../../config/env');
 const { SUPPORTED_CURRENCIES, CURRENCY_CODES, FALLBACK_RATES } = require('../../config/currencies');
 const ApiError = require('../../utils/ApiError');
 
-// In-memory cache of the last good rate table (units per 1 USD)
-let cache = null; // { rates, updatedAt, source, fetchedAt }
+let cache = null;
 
 const fallback = () => ({
   rates: FALLBACK_RATES.rates,
@@ -31,7 +30,6 @@ const fetchLiveRates = async () => {
   };
 };
 
-// Returns the USD-based rate table: cached if fresh, otherwise fetched; never throws.
 const getRateTable = async () => {
   if (config.provider === 'static') return fallback();
   if (cache && Date.now() - cache.fetchedAt < config.cacheTtlMs) return cache;
@@ -41,7 +39,6 @@ const getRateTable = async () => {
     return cache;
   } catch (err) {
     console.warn(`Using fallback exchange rates: ${err.message}`);
-    // Prefer the last live rates we had over the built-in snapshot
     return cache ? { ...cache, source: 'cached' } : fallback();
   }
 };
@@ -52,15 +49,9 @@ const assertSupported = (code) => {
   }
 };
 
-// How many units of "to" one unit of "from" buys.
 const rateBetween = (table, from, to) =>
   new Prisma.Decimal(table.rates[to]).dividedBy(table.rates[from]);
 
-/**
- * Converts with an already-fetched rate table (sync, so it can run inside a DB
- * transaction without network calls). Rounded half-up to 2 decimals.
- * Returns amount and rate as Decimals; rate is null when no conversion happened.
- */
 const convertWith = (table, amount, from, to) => {
   assertSupported(from);
   assertSupported(to);
@@ -81,7 +72,6 @@ const convertWith = (table, amount, from, to) => {
 
 const convert = async (amount, from, to) => convertWith(await getRateTable(), amount, from, to);
 
-// Rates for every supported currency against "base".
 const getRates = async (base) => {
   assertSupported(base);
   const table = await getRateTable();
@@ -95,7 +85,6 @@ const getRates = async (base) => {
 const listCurrencies = () =>
   CURRENCY_CODES.map((code) => ({ code, name: SUPPORTED_CURRENCIES[code] }));
 
-// For tests
 const clearCache = () => {
   cache = null;
 };

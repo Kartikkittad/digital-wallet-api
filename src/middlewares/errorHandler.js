@@ -5,9 +5,7 @@ const notFound = (req, res, next) => {
   next(ApiError.notFound(`Route ${req.method} ${req.originalUrl} not found`));
 };
 
-// eslint-disable-next-line no-unused-vars
 const errorHandler = (err, req, res, next) => {
-  // Malformed JSON body
   if (err.type === 'entity.parse.failed') {
     return res.status(400).json({ success: false, message: 'Invalid JSON body' });
   }

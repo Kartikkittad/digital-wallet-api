@@ -20,7 +20,6 @@ const toTransactionDto = (t) => ({
   originalAmount: t.originalAmount ? formatAmount(t.originalAmount) : null,
   originalCurrency: t.originalCurrency,
   exchangeRate: t.exchangeRate ? t.exchangeRate.toString() : null,
-  // Present when the query included the counterparty wallet's owner
   ...(t.counterpartyWallet !== undefined && {
     counterparty: t.counterpartyWallet
       ? { name: t.counterpartyWallet.user.name, email: t.counterpartyWallet.user.email }
@@ -34,8 +33,6 @@ const withCounterparty = {
   counterpartyWallet: { select: { user: { select: { name: true, email: true } } } },
 };
 
-// Locks the user's wallet row until the surrounding DB transaction ends, so
-// concurrent requests on the same wallet run one after another.
 const lockWalletByUserId = async (tx, userId) => {
   const [wallet] = await tx.$queryRaw`
     SELECT "id", "balance", "currency" FROM "wallets"
@@ -45,8 +42,6 @@ const lockWalletByUserId = async (tx, userId) => {
   return wallet;
 };
 
-// Locks several wallets in a fixed (id) order. Two transfers in opposite
-// directions (A->B and B->A) then can't deadlock each other.
 const lockWalletsByIds = async (tx, ids) => {
   const rows = await tx.$queryRaw`
     SELECT "id", "userId", "balance", "currency" FROM "wallets"
@@ -56,8 +51,6 @@ const lockWalletsByIds = async (tx, ids) => {
   return new Map(rows.map((w) => [w.id, w]));
 };
 
-// Converts the requested amount into the wallet's currency. Rejects amounts
-// that round to 0.00 after conversion (e.g. 0.01 JPY into USD).
 const toWalletCurrency = (table, amount, amountCurrency, walletCurrency) => {
   const conversion = currencyService.convertWith(table, amount, amountCurrency, walletCurrency);
   if (!conversion.amount.greaterThan(0)) {
@@ -66,7 +59,6 @@ const toWalletCurrency = (table, amount, amountCurrency, walletCurrency) => {
   return conversion;
 };
 
-// Extra columns stored when an amount was converted
 const conversionFields = (conversion, originalAmount) =>
   conversion.rate
     ? {
@@ -90,7 +82,6 @@ const conversionInfo = (conversion, originalAmount) =>
       }
     : null;
 
-// USD value of the requested amount, used by the daily limit and fraud rules
 const usdValue = (table, amount, amountCurrency) =>
   currencyService.convertWith(table, amount, amountCurrency, 'USD').amount;
 
@@ -104,10 +95,8 @@ const insufficientFunds = (wallet) =>
     },
   ]);
 
-// "amount" is in "currency" (defaults to the wallet's currency) and is converted
-// into the wallet's currency before it is applied.
 const deposit = async ({ userId, amount, currency, description }) => {
-  const table = await currencyService.getRateTable(); // network call outside the DB transaction
+  const table = await currencyService.getRateTable();
 
   return fraudService.withFraudAlerts({ userId, category: 'DEPOSIT' }, () =>
     prisma.$transaction(async (tx) => {
@@ -189,8 +178,6 @@ const withdraw = async ({ userId, amount, currency, description }) => {
   );
 };
 
-// "amount" is in "currency" (defaults to the sender's wallet currency). The sender is
-// debited in their currency and the recipient credited in theirs, each converted.
 const transfer = async ({ userId, recipientEmail, amount, currency, description }) => {
   const recipient = await prisma.user.findUnique({
     where: { email: recipientEmail },
@@ -214,7 +201,6 @@ const transfer = async ({ userId, recipientEmail, amount, currency, description 
       const debit = toWalletCurrency(table, amount, amountCurrency, from.currency);
       const credit = toWalletCurrency(table, amount, amountCurrency, to.currency);
       if (from.balance.lessThan(debit.amount)) throw insufficientFunds(from);
-      // Limits and fraud rules apply to the sender only
       const amountUsd = usdValue(table, amount, amountCurrency);
       const { flags } = await fraudService.checkTransaction(tx, { walletId: from.id, amountUsd });
 
@@ -280,7 +266,6 @@ const getWalletIdForUser = async (userId) => {
   return wallet.id;
 };
 
-// Turns "2026-12-18" into the start of the next day so "to" includes that whole day.
 const endBoundary = (date, raw) => {
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
     const next = new Date(date);
@@ -336,7 +321,6 @@ const listTransactions = async (userId, query) => {
 
 const getTransaction = async (userId, id) => {
   const walletId = await getWalletIdForUser(userId);
-  // Filtering by walletId means users can only ever see their own transactions
   const transaction = await prisma.transaction.findFirst({
     where: { id, walletId },
     include: withCounterparty,

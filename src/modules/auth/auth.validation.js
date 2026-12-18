@@ -11,7 +11,6 @@ const register = z.object({
     .max(72, 'Password must be at most 72 characters')
     .regex(/[A-Za-z]/, 'Password must contain a letter')
     .regex(/[0-9]/, 'Password must contain a number'),
-  // Default currency of the user's wallet
   currency: currencyCode.default(DEFAULT_CURRENCY),
 });
 

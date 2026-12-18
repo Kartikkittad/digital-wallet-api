@@ -4,8 +4,6 @@ const limits = require('../../config/limits');
 const ApiError = require('../../utils/ApiError');
 const { formatAmount } = require('../../utils/money');
 
-// Transactions the user started. Incoming transfers and currency conversions
-// don't count towards limits: the user didn't initiate them.
 const USER_INITIATED = ['DEPOSIT', 'WITHDRAWAL', 'TRANSFER_OUT'];
 
 const startOfUtcDay = (now) =>
@@ -13,12 +11,11 @@ const startOfUtcDay = (now) =>
 
 const nextUtcMidnight = (now) => new Date(startOfUtcDay(now).getTime() + 24 * 60 * 60 * 1000);
 
-// Thrown inside the DB transaction; caught by recordBlockedAlert after rollback
 class FraudBlockedError extends ApiError {
   constructor(rule, message, meta, amountUsd) {
     super(403, message, undefined, { code: rule, meta });
     this.rule = rule;
-    this.amountUsd = amountUsd; // attempted amount, for the BLOCKED alert
+    this.amountUsd = amountUsd;
   }
 }
 
@@ -30,16 +27,9 @@ const dailyUsage = async (db, walletId, now) => {
   return _sum.amountUsd ?? new Prisma.Decimal(0);
 };
 
-/**
- * Runs every rule for a user-initiated transaction. Call it inside the DB transaction
- * after locking the wallet, so concurrent requests are checked one at a time.
- * Throws FraudBlockedError when a blocking rule fires; otherwise returns the
- * non-blocking flags (e.g. LARGE_TRANSACTION) to record with the transaction.
- */
 const checkTransaction = async (tx, { walletId, amountUsd, now = new Date() }) => {
   const amount = new Prisma.Decimal(amountUsd);
 
-  // 1. Daily limit
   const used = await dailyUsage(tx, walletId, now);
   const limit = new Prisma.Decimal(limits.dailyLimitUsd);
   if (used.plus(amount).greaterThan(limit)) {
@@ -58,7 +48,6 @@ const checkTransaction = async (tx, { walletId, amountUsd, now = new Date() }) =
     );
   }
 
-  // 2. Too many transactions of any size in a short burst
   const rapidSince = new Date(now.getTime() - limits.rapidWindowSeconds * 1000);
   const recentCount = await tx.transaction.count({
     where: { walletId, category: { in: USER_INITIATED }, createdAt: { gte: rapidSince } },
@@ -72,7 +61,6 @@ const checkTransaction = async (tx, { walletId, amountUsd, now = new Date() }) =
     );
   }
 
-  // 3. Multiple high-value transactions in a short time
   if (amount.greaterThanOrEqualTo(limits.highValueThresholdUsd)) {
     const hvSince = new Date(now.getTime() - limits.highValueWindowMinutes * 60 * 1000);
     const highValueCount = await tx.transaction.count({
@@ -98,7 +86,6 @@ const checkTransaction = async (tx, { walletId, amountUsd, now = new Date() }) =
     }
   }
 
-  // 4. Non-blocking: very large single transaction
   const flags = [];
   if (amount.greaterThanOrEqualTo(limits.largeTransactionUsd)) {
     flags.push({
@@ -109,7 +96,6 @@ const checkTransaction = async (tx, { walletId, amountUsd, now = new Date() }) =
   return { flags };
 };
 
-// Saves FLAGGED alerts for an allowed transaction (call inside the same DB transaction).
 const recordFlags = async (tx, { userId, transaction, flags }) => {
   for (const flag of flags) {
     await tx.fraudAlert.create({
@@ -126,10 +112,6 @@ const recordFlags = async (tx, { userId, transaction, flags }) => {
   }
 };
 
-/**
- * Runs a money operation; if a fraud rule blocks it, the DB transaction has already
- * rolled back, so the BLOCKED alert is saved separately here before re-throwing.
- */
 const withFraudAlerts = async ({ userId, category }, operation) => {
   try {
     return await operation();

@@ -3,7 +3,6 @@ const { jwt: jwtConfig } = require('../config/env');
 const prisma = require('../config/db');
 const ApiError = require('../utils/ApiError');
 
-// Verifies "Authorization: Bearer <token>" and attaches the user to req.user.
 const authenticate = async (req, res, next) => {
   const header = req.headers.authorization || '';
   const [scheme, token] = header.split(' ');

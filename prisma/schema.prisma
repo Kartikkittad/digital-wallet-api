@@ -23,7 +23,6 @@ model User {
 
 model Wallet {
   id        String   @id @default(uuid())
-  // @unique enforces one wallet per user at the database level
   userId    String   @unique
   balance   Decimal  @default(0) @db.Decimal(18, 2)
   currency  String   @default("USD") @db.VarChar(3)
@@ -50,9 +49,6 @@ enum TransactionCategory {
   CURRENCY_CONVERSION
 }
 
-// One row per balance change on one wallet. A transfer writes two rows
-// (TRANSFER_OUT on the sender, TRANSFER_IN on the receiver) sharing one reference.
-// Changing wallet currency writes two CURRENCY_CONVERSION rows (DEBIT old, CREDIT new).
 model Transaction {
   id                   String              @id @default(uuid())
   walletId             String
@@ -63,20 +59,16 @@ model Transaction {
   balanceAfter         Decimal             @db.Decimal(18, 2)
   reference            String
   counterpartyWalletId String?
-  // Amount in USD at the time of the transaction; used for limits and fraud rules
   amountUsd            Decimal             @db.Decimal(18, 2)
-  // Allowed but marked for review by a fraud rule (e.g. a very large transaction)
   isFlagged            Boolean             @default(false)
-  // Set when the amount was converted: what was sent/asked for, and the rate used
-  // (units of "currency" per 1 unit of originalCurrency)
   originalAmount       Decimal?            @db.Decimal(18, 2)
   originalCurrency     String?             @db.VarChar(3)
   exchangeRate         Decimal?            @db.Decimal(18, 8)
   description          String?             @db.VarChar(255)
   createdAt            DateTime            @default(now())
 
-  wallet             Wallet  @relation("WalletTransactions", fields: [walletId], references: [id], onDelete: Cascade)
-  counterpartyWallet Wallet? @relation("CounterpartyTransactions", fields: [counterpartyWalletId], references: [id], onDelete: SetNull)
+  wallet             Wallet       @relation("WalletTransactions", fields: [walletId], references: [id], onDelete: Cascade)
+  counterpartyWallet Wallet?      @relation("CounterpartyTransactions", fields: [counterpartyWalletId], references: [id], onDelete: SetNull)
   fraudAlerts        FraudAlert[]
 
   @@index([walletId, createdAt])
@@ -98,18 +90,16 @@ enum FraudAction {
   FLAGGED
 }
 
-// A fraud or limit rule that fired. BLOCKED alerts belong to a rejected request
-// (no transaction exists); FLAGGED alerts point at the transaction that was allowed.
 model FraudAlert {
-  id            String      @id @default(uuid())
+  id            String              @id @default(uuid())
   userId        String
   transactionId String?
   rule          FraudRule
   action        FraudAction
   category      TransactionCategory
-  amountUsd     Decimal     @db.Decimal(18, 2)
-  message       String      @db.VarChar(255)
-  createdAt     DateTime    @default(now())
+  amountUsd     Decimal             @db.Decimal(18, 2)
+  message       String              @db.VarChar(255)
+  createdAt     DateTime            @default(now())
 
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)

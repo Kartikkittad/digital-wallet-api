@@ -25,13 +25,8 @@ const getBalance = async (userId) => {
   return { balance: formatAmount(wallet.balance), currency: wallet.currency };
 };
 
-/**
- * Switches the wallet to another currency and converts the balance at the current
- * rate. A non-zero balance is recorded as two CURRENCY_CONVERSION transactions
- * (DEBIT in the old currency, CREDIT in the new) so the history stays complete.
- */
 const changeCurrency = async (userId, currency) => {
-  const table = await currencyService.getRateTable(); // network call outside the DB transaction
+  const table = await currencyService.getRateTable();
 
   return prisma.$transaction(async (tx) => {
     const [wallet] = await tx.$queryRaw`
@@ -64,7 +59,6 @@ const changeCurrency = async (userId, currency) => {
           description,
         },
       });
-      // A balance can round to 0.00 (e.g. 0.01 JPY -> USD); amounts must be > 0, so skip then
       if (conversion.amount.greaterThan(0)) {
         await tx.transaction.create({
           data: {

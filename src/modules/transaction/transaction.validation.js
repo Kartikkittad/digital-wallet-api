@@ -3,8 +3,6 @@ const { amount, currencyCode, MAX_AMOUNT } = require('../../utils/validators');
 
 const description = z.string().trim().max(255).optional();
 
-// "currency" is the currency the amount is given in; it defaults to the wallet's
-// own currency and is converted when different.
 const deposit = z.object({ amount, currency: currencyCode.optional(), description });
 const withdraw = z.object({ amount, currency: currencyCode.optional(), description });
 const transfer = z.object({

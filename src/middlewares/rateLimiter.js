@@ -6,11 +6,6 @@ const { jwt: jwtConfig, rateLimit: config } = require('../config/env');
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
-/**
- * Decides who a request counts against: the user id from a valid JWT, otherwise the
- * client IP. Only the signature is checked (no DB lookup), so this stays cheap; the
- * real authentication still happens in the auth middleware.
- */
 const identifyClient = (req, res, next) => {
   const [scheme, token] = (req.headers.authorization || '').split(' ');
   if (scheme === 'Bearer' && token) {
@@ -20,10 +15,8 @@ const identifyClient = (req, res, next) => {
       req.rateLimitScope = 'user';
       return next();
     } catch {
-      // invalid or expired token: fall through to IP
     }
   }
-  // ipKeyGenerator groups IPv6 addresses by subnet so one client can't rotate addresses
   req.rateLimitKey = `ip:${ipKeyGenerator(req.ip)}`;
   req.rateLimitScope = 'ip';
   return next();
@@ -39,7 +32,6 @@ const describeWindow = (ms) => {
 const describeWait = (seconds) =>
   seconds < 120 ? `${seconds} seconds` : `${Math.ceil(seconds / 60)} minutes`;
 
-// 429 in the API's usual error format
 const limitHandler = (name) => (req, res, next, options) => {
   const retryAfterSeconds = Math.max(
     1,
@@ -66,12 +58,11 @@ const limiter = (name, { windowMs, limit, key = keyGenerator }) =>
     windowMs,
     limit,
     keyGenerator: key,
-    standardHeaders: 'draft-6', // RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, Retry-After
+    standardHeaders: 'draft-6',
     legacyHeaders: false,
     handler: limitHandler(name),
   });
 
-// Throttling: gradually delay requests above throttleAfter per minute, before the hard limit
 const throttle = slowDown({
   windowMs: MINUTE,
   delayAfter: config.throttleAfter,
@@ -80,7 +71,6 @@ const throttle = slowDown({
   keyGenerator,
 });
 
-// Tells the client it was slowed down (runs after the delay has happened)
 const exposeDelay = (req, res, next) => {
   if (req.slowDown?.delay > 0) res.setHeader('X-Throttle-Delay-Ms', String(req.slowDown.delay));
   next();
@@ -88,7 +78,6 @@ const exposeDelay = (req, res, next) => {
 
 const skip = (req, res, next) => next();
 
-// Applied to every /api route: per user (or per IP when not logged in)
 const apiRateLimit = config.enabled
   ? [
       identifyClient,
@@ -99,7 +88,6 @@ const apiRateLimit = config.enabled
     ]
   : [skip];
 
-// Login and register: stricter, always per IP (there is no user yet), against password guessing
 const authRateLimit = config.enabled
   ? limiter('auth', {
       windowMs: config.authWindowMinutes * MINUTE,

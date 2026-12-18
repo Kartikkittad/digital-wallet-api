@@ -15,17 +15,14 @@ const { notFound, errorHandler } = require('./middlewares/errorHandler');
 
 const app = express();
 
-// Behind a proxy, read the client IP from X-Forwarded-For (only as many hops as configured)
 app.set('trust proxy', trustProxy);
 
-// API docs (mounted before helmet, whose CSP would block Swagger UI's assets)
 app.get('/api-docs.json', (req, res) => res.json(swaggerSpec));
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, { customSiteTitle: 'Digital Wallet API Docs' }));
 
 app.use(helmet());
 app.use(
   cors({
-    // Let browser clients read the rate limit headers
     exposedHeaders: ['RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset', 'Retry-After', 'X-Throttle-Delay-Ms'],
   }),
 );
@@ -34,7 +31,6 @@ if (nodeEnv !== 'test') app.use(morgan('dev'));
 
 app.get('/health', (req, res) => res.json({ success: true, status: 'ok' }));
 
-// Rate limiting and throttling for every API route (per user when logged in, else per IP)
 app.use('/api/v1', apiRateLimit);
 
 app.use('/api/v1/auth', authRoutes);
