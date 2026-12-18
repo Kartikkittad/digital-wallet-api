@@ -13,9 +13,19 @@ const toTransactionDto = (t) => ({
   balanceAfter: formatAmount(t.balanceAfter),
   reference: t.reference,
   counterpartyWalletId: t.counterpartyWalletId,
+  // Present when the query included the counterparty wallet's owner
+  ...(t.counterpartyWallet !== undefined && {
+    counterparty: t.counterpartyWallet
+      ? { name: t.counterpartyWallet.user.name, email: t.counterpartyWallet.user.email }
+      : null,
+  }),
   description: t.description,
   createdAt: t.createdAt,
 });
+
+const withCounterparty = {
+  counterpartyWallet: { select: { user: { select: { name: true, email: true } } } },
+};
 
 // Locks the user's wallet row until the surrounding DB transaction ends, so
 // concurrent requests on the same wallet run one after another.
@@ -173,4 +183,82 @@ const transfer = async ({ userId, recipientEmail, amount, description }) => {
   });
 };
 
-module.exports = { deposit, withdraw, transfer, toTransactionDto };
+const getWalletIdForUser = async (userId) => {
+  const wallet = await prisma.wallet.findUnique({ where: { userId }, select: { id: true } });
+  if (!wallet) throw ApiError.notFound('Wallet not found');
+  return wallet.id;
+};
+
+// Turns "2026-12-18" into the start of the next day so "to" includes that whole day.
+const endBoundary = (date, raw) => {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const next = new Date(date);
+    next.setUTCDate(next.getUTCDate() + 1);
+    return { lt: next };
+  }
+  return { lte: date };
+};
+
+const listTransactions = async (userId, query) => {
+  const { page, limit, type, category, from, to, sort, rawTo } = query;
+  const walletId = await getWalletIdForUser(userId);
+
+  const where = { walletId };
+  if (type) where.type = type;
+  if (category) where.category = category;
+  if (from || to) {
+    where.createdAt = {
+      ...(from && { gte: from }),
+      ...(to && endBoundary(to, rawTo)),
+    };
+  }
+
+  const [rows, total, totals] = await prisma.$transaction([
+    prisma.transaction.findMany({
+      where,
+      include: withCounterparty,
+      orderBy: [{ createdAt: sort }, { id: sort }],
+      skip: (page - 1) * limit,
+      take: limit,
+    }),
+    prisma.transaction.count({ where }),
+    prisma.transaction.groupBy({ by: ['type'], where, _sum: { amount: true } }),
+  ]);
+
+  const sumOf = (t) => totals.find((g) => g.type === t)?._sum.amount ?? new Prisma.Decimal(0);
+
+  return {
+    transactions: rows.map(toTransactionDto),
+    summary: {
+      totalCredit: formatAmount(sumOf('CREDIT')),
+      totalDebit: formatAmount(sumOf('DEBIT')),
+    },
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit),
+      hasNextPage: page * limit < total,
+    },
+  };
+};
+
+const getTransaction = async (userId, id) => {
+  const walletId = await getWalletIdForUser(userId);
+  // Filtering by walletId means users can only ever see their own transactions
+  const transaction = await prisma.transaction.findFirst({
+    where: { id, walletId },
+    include: withCounterparty,
+  });
+  if (!transaction) throw ApiError.notFound('Transaction not found');
+  return toTransactionDto(transaction);
+};
+
+module.exports = {
+  deposit,
+  withdraw,
+  transfer,
+  listTransactions,
+  getTransaction,
+  toTransactionDto,
+};

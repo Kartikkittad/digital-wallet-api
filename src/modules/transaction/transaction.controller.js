@@ -15,4 +15,14 @@ const transfer = async (req, res) => {
   res.status(201).json({ success: true, message: 'Transfer successful', data });
 };
 
-module.exports = { deposit, withdraw, transfer };
+const list = async (req, res) => {
+  const data = await transactionService.listTransactions(req.user.id, req.validated.query);
+  res.json({ success: true, data });
+};
+
+const getOne = async (req, res) => {
+  const transaction = await transactionService.getTransaction(req.user.id, req.validated.params.id);
+  res.json({ success: true, data: { transaction } });
+};
+
+module.exports = { deposit, withdraw, transfer, list, getOne };

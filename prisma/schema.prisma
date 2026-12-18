@@ -29,8 +29,9 @@ model Wallet {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  transactions Transaction[]
+  user                     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions             Transaction[] @relation("WalletTransactions")
+  counterpartyTransactions Transaction[] @relation("CounterpartyTransactions")
 
   @@map("wallets")
 }
@@ -62,9 +63,11 @@ model Transaction {
   description          String?             @db.VarChar(255)
   createdAt            DateTime            @default(now())
 
-  wallet Wallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  wallet             Wallet  @relation("WalletTransactions", fields: [walletId], references: [id], onDelete: Cascade)
+  counterpartyWallet Wallet? @relation("CounterpartyTransactions", fields: [counterpartyWalletId], references: [id], onDelete: SetNull)
 
   @@index([walletId, createdAt])
   @@index([reference])
+  @@index([counterpartyWalletId])
   @@map("transactions")
 }

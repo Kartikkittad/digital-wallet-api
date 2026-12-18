@@ -9,8 +9,8 @@ A mini digital wallet REST API built with **Node.js, Express 5, PostgreSQL and P
 | 1 | User registration & authentication (JWT) | ✅ Done |
 | 2 | Wallet management | ✅ Done |
 | 3 | Fund transactions (add, transfer, withdraw) | ✅ Done |
-| 4 | Transaction history | ⏳ Next |
-| F1 | Multi-currency support | ⏳ |
+| 4 | Transaction history | ✅ Done |
+| F1 | Multi-currency support | ⏳ Next |
 | F2 | Fraud detection & daily limits | ⏳ |
 | F3 | Rate limiting & throttling | ⏳ |
 
@@ -140,6 +140,8 @@ Every user gets exactly one wallet, created automatically in the same database t
 | POST | `/transactions/deposit` | Bearer token | Add funds to your wallet |
 | POST | `/transactions/withdraw` | Bearer token | Withdraw funds |
 | POST | `/transactions/transfer` | Bearer token | Send funds to another user by email |
+| GET | `/transactions` | Bearer token | Transaction history (paged, filterable) |
+| GET | `/transactions/:id` | Bearer token | One transaction |
 
 **Amount rules:** a positive number (or numeric string) with at most 2 decimals, up to `1000000`. `description` is optional (max 255 chars).
 
@@ -152,6 +154,59 @@ Every user gets exactly one wallet, created automatically in the same database t
 ```
 
 Successful calls return `201` with the recorded `transaction` and your new `balance`. Errors: `400` validation failed, insufficient funds, or transfer to yourself; `404` recipient not found.
+
+#### Transaction history: `GET /transactions`
+
+| Query param | Values | Default |
+|-------------|--------|---------|
+| `page` | 1, 2, ... | `1` |
+| `limit` | 1–100 | `20` |
+| `type` | `CREDIT`, `DEBIT` | all |
+| `category` | `DEPOSIT`, `WITHDRAWAL`, `TRANSFER_IN`, `TRANSFER_OUT` | all |
+| `from`, `to` | date (`2026-12-01`) or date-time; both inclusive | none |
+| `sort` | `asc`, `desc` | `desc` (newest first) |
+
+Example: `GET /transactions?type=DEBIT&from=2026-12-01&to=2026-12-31&page=1&limit=10`
+
+```json
+{
+  "success": true,
+  "data": {
+    "transactions": [
+      {
+        "id": "08cbb091-...",
+        "type": "DEBIT",
+        "category": "TRANSFER_OUT",
+        "amount": "247.50",
+        "currency": "USD",
+        "balanceAfter": "500.00",
+        "reference": "55a4a50d-...",
+        "counterpartyWalletId": "2fdaad8e-...",
+        "counterparty": { "name": "Bob", "email": "bob@example.com" },
+        "description": "Dinner",
+        "createdAt": "2026-12-18T10:11:44.872Z"
+      }
+    ],
+    "summary": { "totalCredit": "1102.50", "totalDebit": "602.50" },
+    "pagination": { "page": 1, "limit": 10, "total": 15, "totalPages": 2, "hasNextPage": true }
+  }
+}
+```
+
+- `summary` totals **all** transactions matching the filters, not just the current page.
+- `GET /transactions/:id` returns `404` for a transaction that isn't yours, so other users' transaction ids can't be probed.
+
+#### Transaction fields
+
+| Field | Meaning |
+|-------|---------|
+| `type` | Direction: `CREDIT` (money in) or `DEBIT` (money out) |
+| `category` | Reason: `DEPOSIT`, `WITHDRAWAL`, `TRANSFER_IN`, `TRANSFER_OUT` |
+| `amount` | Always positive; direction comes from `type` |
+| `balanceAfter` | Wallet balance right after this transaction (running balance) |
+| `reference` | Operation id. Both rows of a transfer share it |
+| `counterparty` | The other user in a transfer; `null` for deposits and withdrawals |
+| `createdAt` | Timestamp |
 
 #### How money safety is handled
 - **Atomic:** each operation runs in one database transaction. A transfer debits the sender, credits the recipient and writes both transaction records together, or does nothing.
@@ -173,7 +228,7 @@ src/
 ├── modules/
 │   ├── auth/        # routes, controller, service, validation
 │   ├── wallet/      # routes, controller, service
-│   └── transaction/ # deposit, withdraw, transfer
+│   └── transaction/ # deposit, withdraw, transfer, history
 ├── utils/           # ApiError, money formatting
 ├── app.js           # Express app
 └── server.js        # entry point

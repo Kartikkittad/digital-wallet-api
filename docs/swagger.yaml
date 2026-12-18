@@ -21,7 +21,7 @@ tags:
   - name: Wallet
     description: Each user has exactly one wallet, created automatically at registration
   - name: Transactions
-    description: Add funds, withdraw and transfer. Every balance change is recorded as a transaction.
+    description: Add funds, withdraw, transfer and view history. Every balance change is recorded as a transaction.
   - name: Health
 
 paths:
@@ -150,6 +150,67 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+
+  /transactions:
+    get:
+      tags: [Transactions]
+      summary: Transaction history
+      description: |
+        Your transactions, newest first by default, with paging and filters.
+        `summary` totals every transaction matching the filters (not just the current page).
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: type, in: query, schema: { type: string, enum: [CREDIT, DEBIT] } }
+        - { name: category, in: query, schema: { type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT] } }
+        - name: from
+          in: query
+          description: Start date or date-time (inclusive), e.g. 2026-12-01
+          schema: { type: string, example: '2026-12-01' }
+        - name: to
+          in: query
+          description: End date or date-time (inclusive). A plain date includes that whole day.
+          schema: { type: string, example: '2026-12-31' }
+        - { name: sort, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
+      responses:
+        '200':
+          description: A page of transactions
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionListResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /transactions/{id}:
+    get:
+      tags: [Transactions]
+      summary: Get one transaction
+      description: Returns 404 for transactions that don't belong to your wallet.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The transaction
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  data:
+                    type: object
+                    properties:
+                      transaction: { $ref: '#/components/schemas/TransactionWithCounterparty' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Transaction not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { success: false, message: Transaction not found }
 
   /transactions/deposit:
     post:
@@ -338,6 +399,43 @@ components:
         counterpartyWalletId: { type: string, format: uuid, nullable: true }
         description: { type: string, nullable: true }
         createdAt: { type: string, format: date-time }
+
+    TransactionWithCounterparty:
+      allOf:
+        - { $ref: '#/components/schemas/Transaction' }
+        - type: object
+          properties:
+            counterparty:
+              type: object
+              nullable: true
+              description: The other user in a transfer; null for deposits and withdrawals
+              properties:
+                name: { type: string, example: Bob }
+                email: { type: string, example: bob@example.com }
+
+    TransactionListResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        data:
+          type: object
+          properties:
+            transactions:
+              type: array
+              items: { $ref: '#/components/schemas/TransactionWithCounterparty' }
+            summary:
+              type: object
+              properties:
+                totalCredit: { type: string, example: '1102.50' }
+                totalDebit: { type: string, example: '602.50' }
+            pagination:
+              type: object
+              properties:
+                page: { type: integer, example: 1 }
+                limit: { type: integer, example: 20 }
+                total: { type: integer, example: 15 }
+                totalPages: { type: integer, example: 1 }
+                hasNextPage: { type: boolean, example: false }
 
     MoneyMovementResponse:
       type: object

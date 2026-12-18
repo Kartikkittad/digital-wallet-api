@@ -11,6 +11,10 @@
     {
       "key": "token",
       "value": ""
+    },
+    {
+      "key": "transactionId",
+      "value": ""
     }
   ],
   "auth": {
@@ -171,6 +175,78 @@
               "mode": "raw",
               "raw": "{\n  \"recipientEmail\": \"bob@example.com\",\n  \"amount\": 50,\n  \"description\": \"Dinner\"\n}"
             }
+          }
+        },
+        {
+          "name": "History",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/transactions?page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transactions"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1",
+                  "disabled": false
+                },
+                {
+                  "key": "limit",
+                  "value": "20",
+                  "disabled": false
+                },
+                {
+                  "key": "type",
+                  "value": "CREDIT",
+                  "disabled": true
+                },
+                {
+                  "key": "category",
+                  "value": "TRANSFER_IN",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-12-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "sort",
+                  "value": "asc",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const res = pm.response.json();",
+                  "const first = res.data && res.data.transactions && res.data.transactions[0];",
+                  "if (first) pm.collectionVariables.set('transactionId', first.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Transaction by ID",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/transactions/{{transactionId}}"
           }
         }
       ]
