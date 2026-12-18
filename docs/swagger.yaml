@@ -1,0 +1,190 @@
+openapi: 3.0.3
+info:
+  title: Digital Wallet API
+  version: 1.0.0
+  description: |
+    Mini digital wallet REST API.
+
+    **How to authenticate:** call `POST /auth/register` or `POST /auth/login`, copy the `token`
+    from the response, click **Authorize** (top right) and paste it. Protected endpoints will then
+    send `Authorization: Bearer <token>`.
+
+    All responses use the same envelope:
+    `{ "success": true, "message": "...", "data": {...} }` on success and
+    `{ "success": false, "message": "...", "details": [...] }` on error.
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Local
+tags:
+  - name: Auth
+    description: User registration and authentication
+  - name: Health
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new user
+      description: Creates a user account and returns a JWT so the user is logged in right away. Email is stored in lowercase.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: User registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+              example:
+                success: true
+                message: User registered successfully
+                data:
+                  user: { id: 4bbaaa37-7caa-4e0e-a822-e85ad1097233, name: Alice, email: alice@example.com, createdAt: '2026-12-18T07:52:02.736Z' }
+                  token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                  tokenType: Bearer
+                  expiresIn: 1d
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '409':
+          description: Email already registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { success: false, message: Email is already registered }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in and get a JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Login successful
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401':
+          description: Wrong email or password
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { success: false, message: Invalid email or password }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get the authenticated user
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: The logged-in user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      servers: [{ url: http://localhost:3000 }]
+      responses:
+        '200':
+          description: API is up
+          content:
+            application/json:
+              example: { success: true, status: ok }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [name, email, password]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100, example: Alice }
+        email: { type: string, format: email, example: alice@example.com }
+        password:
+          type: string
+          minLength: 8
+          maxLength: 72
+          description: Must contain at least one letter and one number.
+          example: secret123
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, example: alice@example.com }
+        password: { type: string, example: secret123 }
+
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string, format: email }
+        createdAt: { type: string, format: date-time }
+
+    AuthResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        message: { type: string }
+        data:
+          type: object
+          properties:
+            user: { $ref: '#/components/schemas/User' }
+            token: { type: string, description: JWT to send as a Bearer token }
+            tokenType: { type: string, example: Bearer }
+            expiresIn: { type: string, example: 1d }
+
+    Error:
+      type: object
+      properties:
+        success: { type: boolean, example: false }
+        message: { type: string }
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+
+  responses:
+    ValidationError:
+      description: Request body failed validation
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            success: false
+            message: Validation failed
+            details:
+              - { field: email, message: Invalid email }
+              - { field: password, message: Password must be at least 8 characters }
+    Unauthorized:
+      description: Missing, invalid or expired token
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { success: false, message: Invalid token }

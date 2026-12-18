@@ -59,6 +59,13 @@ npm start       # production mode
 ```
 Health check: `GET http://localhost:3000/health`
 
+## API documentation (Swagger)
+
+With the server running, open **http://localhost:3000/api-docs** for interactive docs. You can call every endpoint from the browser: register or log in, click **Authorize**, paste the token, then try the protected endpoints.
+
+- Spec source: [`docs/swagger.yaml`](docs/swagger.yaml) (OpenAPI 3.0)
+- Raw JSON spec: `GET http://localhost:3000/api-docs.json`
+
 ## API reference
 
 Base URL: `http://localhost:3000/api/v1`
@@ -103,7 +110,7 @@ Import `docs/postman_collection.json`. The **Login** and **Register** requests s
 ## Project structure
 ```
 src/
-├── config/          # env loading, Prisma client
+├── config/          # env loading, Prisma client, Swagger setup
 ├── middlewares/     # auth, validate, errorHandler
 ├── modules/
 │   └── auth/        # routes, controller, service, validation
@@ -111,5 +118,5 @@ src/
 ├── app.js           # Express app
 └── server.js        # entry point
 prisma/              # schema and migrations
-docs/                # Postman collection
+docs/                # OpenAPI spec (swagger.yaml) and Postman collection
 ```
