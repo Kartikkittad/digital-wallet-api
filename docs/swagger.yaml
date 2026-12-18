@@ -12,6 +12,12 @@ info:
     All responses use the same envelope:
     `{ "success": true, "message": "...", "data": {...} }` on success and
     `{ "success": false, "message": "...", "details": [...] }` on error.
+
+    **Rate limits:** every `/api/v1` request is limited per user (by JWT) or per IP when not logged in:
+    60 per minute and 1000 per hour. After 30 requests in a minute, each further request is slowed down
+    (250 ms more each time, up to 3 s; see the `X-Throttle-Delay-Ms` header). Login and register are limited
+    to 20 attempts per 15 minutes per IP. Limits are exceeded with `429`, and every response carries
+    `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` headers.
 servers:
   - url: http://localhost:3000/api/v1
     description: Local
@@ -60,6 +66,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { success: false, message: Email is already registered }
+        "429": { $ref: "#/components/responses/AuthTooManyRequests" }
 
   /auth/login:
     post:
@@ -83,6 +90,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { success: false, message: Invalid email or password }
+        "429": { $ref: "#/components/responses/AuthTooManyRequests" }
 
   /auth/me:
     get:
@@ -103,6 +111,7 @@ paths:
                     properties:
                       user: { $ref: '#/components/schemas/User' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /wallet:
     get:
@@ -128,6 +137,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /wallet/balance:
     get:
@@ -154,6 +164,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /wallet/currency:
     patch:
@@ -203,6 +214,7 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
               example: { success: false, message: Wallet already uses INR }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /wallet/limits:
     get:
@@ -228,6 +240,7 @@ paths:
                     rapidTransactions: { maxCount: 10, windowSeconds: 60 }
                     largeTransactionFlagUsd: 5000
         '401': { $ref: '#/components/responses/Unauthorized' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /fraud/alerts:
     get:
@@ -265,6 +278,7 @@ paths:
                           hasNextPage: { type: boolean }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /currencies:
     get:
@@ -278,6 +292,7 @@ paths:
               example:
                 success: true
                 data: { currencies: [{ code: USD, name: US Dollar }, { code: INR, name: Indian Rupee }] }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /currencies/rates:
     get:
@@ -300,6 +315,7 @@ paths:
                 success: true
                 data: { base: USD, rates: { USD: 1, EUR: 0.93337, INR: 92.390491 }, source: live, updatedAt: '2026-12-18T00:02:31.000Z' }
         '400': { $ref: '#/components/responses/ValidationError' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /currencies/convert:
     get:
@@ -323,6 +339,7 @@ paths:
                   source: live
                   ratesUpdatedAt: '2026-12-18T00:02:31.000Z'
         '400': { $ref: '#/components/responses/ValidationError' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /transactions:
     get:
@@ -354,6 +371,7 @@ paths:
               schema: { $ref: '#/components/schemas/TransactionListResponse' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /transactions/{id}:
     get:
@@ -384,6 +402,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { success: false, message: Transaction not found }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /transactions/deposit:
     post:
@@ -435,6 +454,7 @@ paths:
                     message: 'Suspicious activity: more than 10 transactions in 60 seconds. Please try again later.'
                     meta: { windowSeconds: 60, maxCount: 10, recentCount: 10 }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /transactions/withdraw:
     post:
@@ -488,6 +508,7 @@ paths:
                     message: 'Suspicious activity: more than 10 transactions in 60 seconds. Please try again later.'
                     meta: { windowSeconds: 60, maxCount: 10, recentCount: 10 }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /transactions/transfer:
     post:
@@ -547,6 +568,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { success: false, message: Recipient not found }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /health:
     get:
@@ -820,6 +842,41 @@ components:
             properties:
               field: { type: string }
               message: { type: string }
+    RateLimitError:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        code:
+          type: string
+          example: RATE_LIMIT_EXCEEDED
+        message:
+          type: string
+        meta:
+          type: object
+          properties:
+            limiter:
+              type: string
+              enum:
+                - perMinute
+                - perHour
+                - auth
+            scope:
+              type: string
+              enum:
+                - user
+                - ip
+            limit:
+              type: integer
+            window:
+              type: string
+              example: 1 minute
+            retryAfterSeconds:
+              type: integer
+            resetsAt:
+              type: string
+              format: date-time
 
   responses:
     ValidationError:
@@ -839,3 +896,71 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
           example: { success: false, message: Invalid token }
+    TooManyRequests:
+      description: Rate limit exceeded (per user when logged in, otherwise per IP)
+      headers:
+        RateLimit-Limit:
+          description: Requests allowed in the current window
+          schema:
+            type: integer
+        RateLimit-Remaining:
+          description: Requests left in the current window
+          schema:
+            type: integer
+        RateLimit-Reset:
+          description: Seconds until the window resets
+          schema:
+            type: integer
+        Retry-After:
+          description: Seconds to wait before retrying
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/RateLimitError"
+          example:
+            success: false
+            code: RATE_LIMIT_EXCEEDED
+            message: "Too many requests: limit is 60 per 1 minute. Try again in 42 seconds."
+            meta:
+              limiter: perMinute
+              scope: user
+              limit: 60
+              window: 1 minute
+              retryAfterSeconds: 42
+              resetsAt: 2026-12-18T15:33:41.041Z
+    AuthTooManyRequests:
+      description: Too many login/register attempts from this IP
+      headers:
+        RateLimit-Limit:
+          description: Requests allowed in the current window
+          schema:
+            type: integer
+        RateLimit-Remaining:
+          description: Requests left in the current window
+          schema:
+            type: integer
+        RateLimit-Reset:
+          description: Seconds until the window resets
+          schema:
+            type: integer
+        Retry-After:
+          description: Seconds to wait before retrying
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/RateLimitError"
+          example:
+            success: false
+            code: RATE_LIMIT_EXCEEDED
+            message: "Too many requests: limit is 20 per 15 minutes. Try again in 15 minutes."
+            meta:
+              limiter: auth
+              scope: ip
+              limit: 20
+              window: 15 minutes
+              retryAfterSeconds: 900
+              resetsAt: 2026-12-18T15:33:41.041Z

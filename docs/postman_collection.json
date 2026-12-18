@@ -437,6 +437,31 @@
           }
         }
       ]
+    },
+    {
+      "name": "Rate Limiting",
+      "description": "Send \"Get Balance (check rate limit headers)\" repeatedly, or run it with the Collection Runner (e.g. 70 iterations) to see throttling and then 429. Check the Headers tab of each response.",
+      "item": [
+        {
+          "name": "Get Balance (check rate limit headers)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/wallet/balance"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Rate limit headers present', () => pm.response.to.have.header('RateLimit-Remaining'));",
+                  "console.log('Status', pm.response.code, '| RateLimit-Remaining', pm.response.headers.get('RateLimit-Remaining'), '| Throttle delay', pm.response.headers.get('X-Throttle-Delay-Ms') || 0, 'ms');"
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

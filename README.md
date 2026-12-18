@@ -2,8 +2,6 @@
 
 A mini digital wallet REST API built with **Node.js, Express 5, PostgreSQL and Prisma**.
 
-> Work in progress. Built one module at a time.
-
 | # | Module | Status |
 |---|--------|--------|
 | 1 | User registration & authentication (JWT) | ✅ Done |
@@ -12,7 +10,7 @@ A mini digital wallet REST API built with **Node.js, Express 5, PostgreSQL and P
 | 4 | Transaction history | ✅ Done |
 | F1 | Multi-currency support | ✅ Done |
 | F2 | Fraud detection & daily limits | ✅ Done |
-| F3 | Rate limiting & throttling | ⏳ Next |
+| F3 | Rate limiting & throttling | ✅ Done |
 
 ## Tech stack
 
@@ -49,6 +47,11 @@ Copy-Item .env.example .env       # Windows PowerShell
 | `HIGH_VALUE_THRESHOLD_USD`, `HIGH_VALUE_MAX_COUNT`, `HIGH_VALUE_WINDOW_MINUTES` | High-value burst rule (defaults `1000`, `3`, `10`) |
 | `RAPID_MAX_COUNT`, `RAPID_WINDOW_SECONDS` | Rapid-fire rule (defaults `10`, `60`) |
 | `LARGE_TRANSACTION_USD` | Single transactions this large are flagged (default `5000`) |
+| `RATE_LIMIT_ENABLED` | `true` (default) or `false` to switch rate limiting off |
+| `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_HOUR` | Requests per user (or IP) per minute and per hour (defaults `60`, `1000`) |
+| `THROTTLE_AFTER_PER_MINUTE`, `THROTTLE_DELAY_STEP_MS`, `THROTTLE_MAX_DELAY_MS` | Slow-down settings (defaults `30`, `250`, `3000`) |
+| `AUTH_RATE_LIMIT`, `AUTH_RATE_LIMIT_WINDOW_MINUTES` | Login/register attempts per IP (defaults `20` per `15` minutes) |
+| `TRUST_PROXY` | Number of proxies in front of the app, so the real client IP is used (default `0`) |
 
 ### 4. Create the database tables
 ```bash
@@ -293,9 +296,48 @@ Example: `GET /transactions?type=DEBIT&from=2026-12-01&to=2026-12-31&page=1&limi
 - **Database guards:** the balance can never be negative and transaction amounts must be positive (CHECK constraints).
 - **Audit trail:** every balance change is a row in `transactions` with `balanceAfter`. A transfer's two rows share a `reference`.
 
+## Rate limiting and throttling
+
+Every `/api/v1` request goes through these, in order:
+
+| Layer | Who it counts | Default | When exceeded |
+|-------|---------------|---------|---------------|
+| Hourly limit | Each user (by JWT), or each IP when not logged in | 1000 requests per hour | `429` |
+| Per-minute limit | Same | 60 requests per minute | `429` |
+| Throttling (slow-down) | Same | After 30 requests in a minute, each further request waits 250 ms longer than the last (max 3 s) | Delayed, not rejected |
+| Login and register | Each IP | 20 attempts per 15 minutes | `429` |
+
+`/health` and the Swagger docs are not limited.
+
+**Why per user:** a logged-in user is identified by the user id in their token, not their IP. People sharing one network (an office, mobile carrier) don't share a limit, and one user can't get around it by changing networks. Requests without a valid token fall back to the IP address. IPv6 addresses are grouped by subnet so a client can't rotate through addresses.
+
+**Headers on every API response:**
+
+| Header | Meaning |
+|--------|---------|
+| `RateLimit-Limit` | Requests allowed per minute |
+| `RateLimit-Remaining` | Requests left in the current minute |
+| `RateLimit-Reset` | Seconds until the minute window resets |
+| `Retry-After` | On `429` only: seconds to wait |
+| `X-Throttle-Delay-Ms` | When throttled: how long the request was held back |
+
+**`429` response:**
+```json
+{
+  "success": false,
+  "code": "RATE_LIMIT_EXCEEDED",
+  "message": "Too many requests: limit is 60 per 1 minute. Try again in 42 seconds.",
+  "meta": { "limiter": "perMinute", "scope": "user", "limit": 60, "window": "1 minute", "retryAfterSeconds": 42, "resetsAt": "2026-12-18T15:33:41.041Z" }
+}
+```
+
+**Try it:** set `RATE_LIMIT_PER_MINUTE=5` and `THROTTLE_AFTER_PER_MINUTE=3` in `.env`, restart, and send **Get Balance** 6 times. Requests 4 and 5 are slowed down and the 6th returns `429`. A second user is unaffected.
+
+**How it relates to fraud detection:** rate limiting counts *requests* to any endpoint and protects the server. The fraud rules count *money movements* and protect the account. Both apply.
+
 ## Postman
 
-Import `docs/postman_collection.json`. It has folders for **Auth**, **Wallet**, **Transactions**, **Fraud & Limits** and **Currencies**.
+Import `docs/postman_collection.json`. It has folders for **Auth**, **Wallet**, **Transactions**, **Fraud & Limits**, **Currencies** and **Rate Limiting**.
 
 - **Register** and **Login** save the token to the `token` collection variable, and every protected request uses it automatically.
 - **History** saves the first transaction's id to `transactionId`, so **Get Transaction by ID** works right after.
@@ -306,7 +348,7 @@ Import `docs/postman_collection.json`. It has folders for **Auth**, **Wallet**, 
 ```
 src/
 ├── config/          # env, Prisma client, Swagger, currencies, limits
-├── middlewares/     # auth, validate, errorHandler
+├── middlewares/     # auth, validate, errorHandler, rateLimiter
 ├── modules/
 │   ├── auth/        # routes, controller, service, validation
 │   ├── wallet/      # routes, controller, service, validation
@@ -341,6 +383,8 @@ Everything this project uses that was not written for it.
 | [morgan](https://www.npmjs.com/package/morgan) | Request logging in the console |
 | [swagger-ui-express](https://www.npmjs.com/package/swagger-ui-express) | Serving the interactive docs at `/api-docs` |
 | [yaml](https://www.npmjs.com/package/yaml) | Reading `docs/swagger.yaml` |
+| [express-rate-limit](https://www.npmjs.com/package/express-rate-limit) | Per-minute, per-hour and login rate limits |
+| [express-slow-down](https://www.npmjs.com/package/express-slow-down) | Throttling: delaying requests before the hard limit |
 
 ### Development packages
 
@@ -387,4 +431,5 @@ Exact versions are pinned in `package.json` and `package-lock.json`.
 - **Existing transactions were given a USD value** by the fraud migration using the built-in rate snapshot, since the rates at their original time weren't stored.
 - **JWTs are stateless.** There is no logout, token revocation or refresh token. A token is valid until it expires (`JWT_EXPIRES_IN`).
 - **No automated test suite yet.** Each module was tested manually and with scripted HTTP calls, including the concurrency checks described above.
+- **Rate limit counters are kept in memory** in the server process. With several server instances each keeps its own counts, and they reset on restart. A shared store such as Redis would be needed to run more than one instance.
 - **Swagger UI is served before `helmet`** because helmet's Content Security Policy would block the Swagger UI assets. All API routes still get helmet's headers.
