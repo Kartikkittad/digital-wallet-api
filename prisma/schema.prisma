@@ -29,7 +29,42 @@ model Wallet {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
 
   @@map("wallets")
+}
+
+enum TransactionType {
+  CREDIT
+  DEBIT
+}
+
+enum TransactionCategory {
+  DEPOSIT
+  WITHDRAWAL
+  TRANSFER_IN
+  TRANSFER_OUT
+}
+
+// One row per balance change on one wallet. A transfer writes two rows
+// (TRANSFER_OUT on the sender, TRANSFER_IN on the receiver) sharing one reference.
+model Transaction {
+  id                   String              @id @default(uuid())
+  walletId             String
+  type                 TransactionType
+  category             TransactionCategory
+  amount               Decimal             @db.Decimal(18, 2)
+  currency             String              @db.VarChar(3)
+  balanceAfter         Decimal             @db.Decimal(18, 2)
+  reference            String
+  counterpartyWalletId String?
+  description          String?             @db.VarChar(255)
+  createdAt            DateTime            @default(now())
+
+  wallet Wallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
+
+  @@index([walletId, createdAt])
+  @@index([reference])
+  @@map("transactions")
 }

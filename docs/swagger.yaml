@@ -20,6 +20,8 @@ tags:
     description: User registration and authentication
   - name: Wallet
     description: Each user has exactly one wallet, created automatically at registration
+  - name: Transactions
+    description: Add funds, withdraw and transfer. Every balance change is recorded as a transaction.
   - name: Health
 
 paths:
@@ -149,6 +151,97 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /transactions/deposit:
+    post:
+      tags: [Transactions]
+      summary: Add funds to your wallet
+      description: Credits the wallet and records a DEPOSIT transaction.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AmountRequest' }
+      responses:
+        '201':
+          description: Funds added
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MoneyMovementResponse' }
+        '400':
+          description: Validation failed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                validation:
+                  value: { success: false, message: Validation failed, details: [{ field: amount, message: Amount must be greater than 0 }] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /transactions/withdraw:
+    post:
+      tags: [Transactions]
+      summary: Withdraw funds from your wallet
+      description: Debits the wallet and records a WITHDRAWAL transaction. Fails if the balance is too low.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AmountRequest' }
+      responses:
+        '201':
+          description: Withdrawal successful
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MoneyMovementResponse' }
+        '400':
+          description: Validation failed, Insufficient funds
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                validation:
+                  value: { success: false, message: Validation failed, details: [{ field: amount, message: Amount must be greater than 0 }] }
+                insufficientFunds:
+                  value: { success: false, message: Insufficient funds, details: [{ field: amount, message: Available balance is 100.00 USD }] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /transactions/transfer:
+    post:
+      tags: [Transactions]
+      summary: Transfer funds to another user
+      description: Moves money to the wallet of the user with recipientEmail. Writes two transactions sharing one reference (TRANSFER_OUT for you, TRANSFER_IN for the recipient). Both balances change together or not at all.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TransferRequest' }
+      responses:
+        '201':
+          description: Transfer successful
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransferResponse' }
+        '400':
+          description: Validation failed, Insufficient funds, or transfer to yourself
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                validation:
+                  value: { success: false, message: Validation failed, details: [{ field: amount, message: Amount must be greater than 0 }] }
+                insufficientFunds:
+                  value: { success: false, message: Insufficient funds, details: [{ field: amount, message: Available balance is 100.00 USD }] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Recipient not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { success: false, message: Recipient not found }
+
   /health:
     get:
       tags: [Health]
@@ -208,6 +301,72 @@ components:
         currency: { type: string, example: USD, description: ISO 4217 currency code }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+
+    Amount:
+      description: Positive, at most 2 decimals, max 1000000. Number or numeric string.
+      oneOf:
+        - { type: number, example: 100.5 }
+        - { type: string, example: '100.50' }
+
+    AmountRequest:
+      type: object
+      required: [amount]
+      properties:
+        amount: { $ref: '#/components/schemas/Amount' }
+        description: { type: string, maxLength: 255, example: Salary }
+      example: { amount: 500, description: Salary }
+
+    TransferRequest:
+      type: object
+      required: [recipientEmail, amount]
+      properties:
+        recipientEmail: { type: string, format: email, example: bob@example.com }
+        amount: { $ref: '#/components/schemas/Amount' }
+        description: { type: string, maxLength: 255, example: Dinner }
+      example: { recipientEmail: bob@example.com, amount: 50, description: Dinner }
+
+    Transaction:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [CREDIT, DEBIT] }
+        category: { type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT] }
+        amount: { type: string, example: '50.00' }
+        currency: { type: string, example: USD }
+        balanceAfter: { type: string, example: '450.00', description: Wallet balance right after this transaction }
+        reference: { type: string, format: uuid, description: Shared by both sides of a transfer }
+        counterpartyWalletId: { type: string, format: uuid, nullable: true }
+        description: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+
+    MoneyMovementResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        message: { type: string }
+        data:
+          type: object
+          properties:
+            transaction: { $ref: '#/components/schemas/Transaction' }
+            balance: { type: string, example: '450.00' }
+            currency: { type: string, example: USD }
+
+    TransferResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        message: { type: string, example: Transfer successful }
+        data:
+          type: object
+          properties:
+            transaction: { $ref: '#/components/schemas/Transaction' }
+            recipient:
+              type: object
+              properties:
+                name: { type: string, example: Bob }
+                email: { type: string, example: bob@example.com }
+            balance: { type: string, example: '450.00' }
+            currency: { type: string, example: USD }
 
     AuthResponse:
       type: object

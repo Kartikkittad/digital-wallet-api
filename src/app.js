@@ -7,6 +7,7 @@ const swaggerSpec = require('./config/swagger');
 const { nodeEnv } = require('./config/env');
 const authRoutes = require('./modules/auth/auth.routes');
 const walletRoutes = require('./modules/wallet/wallet.routes');
+const transactionRoutes = require('./modules/transaction/transaction.routes');
 const { notFound, errorHandler } = require('./middlewares/errorHandler');
 
 const app = express();
@@ -24,6 +25,7 @@ app.get('/health', (req, res) => res.json({ success: true, status: 'ok' }));
 
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/wallet', walletRoutes);
+app.use('/api/v1/transactions', transactionRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

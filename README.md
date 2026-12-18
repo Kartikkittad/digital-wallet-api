@@ -8,8 +8,8 @@ A mini digital wallet REST API built with **Node.js, Express 5, PostgreSQL and P
 |---|--------|--------|
 | 1 | User registration & authentication (JWT) | ✅ Done |
 | 2 | Wallet management | ✅ Done |
-| 3 | Fund transactions (add, transfer, withdraw) | ⏳ Next |
-| 4 | Transaction history | ⏳ |
+| 3 | Fund transactions (add, transfer, withdraw) | ✅ Done |
+| 4 | Transaction history | ⏳ Next |
 | F1 | Multi-currency support | ⏳ |
 | F2 | Fraud detection & daily limits | ⏳ |
 | F3 | Rate limiting & throttling | ⏳ |
@@ -133,6 +133,34 @@ Every user gets exactly one wallet, created automatically in the same database t
 { "success": true, "data": { "balance": "0.00", "currency": "USD" } }
 ```
 
+### Transactions
+
+| Method | Endpoint | Auth | Description |
+|--------|----------|------|-------------|
+| POST | `/transactions/deposit` | Bearer token | Add funds to your wallet |
+| POST | `/transactions/withdraw` | Bearer token | Withdraw funds |
+| POST | `/transactions/transfer` | Bearer token | Send funds to another user by email |
+
+**Amount rules:** a positive number (or numeric string) with at most 2 decimals, up to `1000000`. `description` is optional (max 255 chars).
+
+```json
+// POST /transactions/deposit and /transactions/withdraw
+{ "amount": 500, "description": "Salary" }
+
+// POST /transactions/transfer
+{ "recipientEmail": "bob@example.com", "amount": 50, "description": "Dinner" }
+```
+
+Successful calls return `201` with the recorded `transaction` and your new `balance`. Errors: `400` validation failed, insufficient funds, or transfer to yourself; `404` recipient not found.
+
+#### How money safety is handled
+- **Atomic:** each operation runs in one database transaction. A transfer debits the sender, credits the recipient and writes both transaction records together, or does nothing.
+- **No double spending:** the wallet row is locked (`SELECT ... FOR UPDATE`) before the balance is checked, so parallel requests can't both spend the same money. Tested with 10 simultaneous withdrawals of 50 from a balance of 250: exactly 5 succeed.
+- **No deadlocks:** transfers lock both wallets in a fixed order, so A→B and B→A at the same time can't block each other.
+- **Exact amounts:** stored as `DECIMAL(18,2)` and calculated with Decimal math, never floating point.
+- **Database guards:** the balance can never be negative and transaction amounts must be positive (CHECK constraints).
+- **Audit trail:** every balance change is a row in `transactions` with `balanceAfter`. A transfer's two rows share a `reference`.
+
 ## Postman
 
 Import `docs/postman_collection.json`. The **Login** and **Register** requests save the token to a collection variable automatically, so **Me** works right after.
@@ -144,7 +172,8 @@ src/
 ├── middlewares/     # auth, validate, errorHandler
 ├── modules/
 │   ├── auth/        # routes, controller, service, validation
-│   └── wallet/      # routes, controller, service
+│   ├── wallet/      # routes, controller, service
+│   └── transaction/ # deposit, withdraw, transfer
 ├── utils/           # ApiError, money formatting
 ├── app.js           # Express app
 └── server.js        # entry point
