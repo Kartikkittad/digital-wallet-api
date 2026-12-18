@@ -303,6 +303,61 @@
       ]
     },
     {
+      "name": "Fraud & Limits",
+      "item": [
+        {
+          "name": "Daily Limits",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/wallet/limits"
+          }
+        },
+        {
+          "name": "Fraud Alerts",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/fraud/alerts?page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "fraud",
+                "alerts"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Large Deposit (gets flagged)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/transactions/deposit",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 6000,\n  \"description\": \"Flagged as large\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "Currencies",
       "item": [
         {

@@ -24,6 +24,8 @@ tags:
     description: Add funds, withdraw, transfer and view history. Every balance change is recorded as a transaction.
   - name: Currencies
     description: Supported currencies, live exchange rates and conversion (public, no login)
+  - name: Fraud & Limits
+    description: Daily transaction limit and suspicious-activity rules (amounts in USD)
   - name: Health
 
 paths:
@@ -202,6 +204,68 @@ paths:
               example: { success: false, message: Wallet already uses INR }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /wallet/limits:
+    get:
+      tags: [Fraud & Limits]
+      summary: Daily limit usage and fraud rule settings
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Today's usage and the active rules
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  daily:
+                    limitUsd: '10000.00'
+                    usedTodayUsd: '4500.00'
+                    remainingTodayUsd: '5500.00'
+                    resetsAt: '2026-12-19T00:00:00.000Z'
+                    countsTowardsLimit: [DEPOSIT, WITHDRAWAL, TRANSFER_OUT]
+                  rules:
+                    highValueVelocity: { thresholdUsd: 1000, maxCount: 3, windowMinutes: 10 }
+                    rapidTransactions: { maxCount: 10, windowSeconds: 60 }
+                    largeTransactionFlagUsd: 5000
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /fraud/alerts:
+    get:
+      tags: [Fraud & Limits]
+      summary: Your fraud and limit alerts
+      description: |
+        Every time a rule fires on your account: BLOCKED (the request was rejected, no transaction
+        exists) or FLAGGED (allowed, but marked for review; `transactionId` points to it). Newest first.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: A page of alerts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  data:
+                    type: object
+                    properties:
+                      alerts:
+                        type: array
+                        items: { $ref: '#/components/schemas/FraudAlert' }
+                      pagination:
+                        type: object
+                        properties:
+                          page: { type: integer }
+                          limit: { type: integer }
+                          total: { type: integer }
+                          totalPages: { type: integer }
+                          hasNextPage: { type: boolean }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /currencies:
     get:
       tags: [Currencies]
@@ -346,6 +410,30 @@ paths:
               examples:
                 validation:
                   value: { success: false, message: Validation failed, details: [{ field: amount, message: Amount must be greater than 0 }] }
+        '403':
+          description: Blocked by the daily limit or a fraud rule (an alert is recorded)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FraudError' }
+              examples:
+                dailyLimit:
+                  value:
+                    success: false
+                    code: DAILY_LIMIT_EXCEEDED
+                    message: Daily transaction limit of 10000.00 USD exceeded
+                    meta: { limitUsd: '10000.00', usedTodayUsd: '9000.00', remainingTodayUsd: '1000.00', attemptedUsd: '1500.00', resetsAt: '2026-12-19T00:00:00.000Z' }
+                highValueVelocity:
+                  value:
+                    success: false
+                    code: HIGH_VALUE_VELOCITY
+                    message: 'Suspicious activity: more than 3 transactions of 1000 USD or more within 10 minutes. Please try again later.'
+                    meta: { thresholdUsd: '1000.00', windowMinutes: 10, maxCount: 3, recentHighValueCount: 3 }
+                rapidTransactions:
+                  value:
+                    success: false
+                    code: RAPID_TRANSACTIONS
+                    message: 'Suspicious activity: more than 10 transactions in 60 seconds. Please try again later.'
+                    meta: { windowSeconds: 60, maxCount: 10, recentCount: 10 }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /transactions/withdraw:
@@ -375,6 +463,30 @@ paths:
                   value: { success: false, message: Validation failed, details: [{ field: amount, message: Amount must be greater than 0 }] }
                 insufficientFunds:
                   value: { success: false, message: Insufficient funds, details: [{ field: amount, message: Available balance is 100.00 USD }] }
+        '403':
+          description: Blocked by the daily limit or a fraud rule (an alert is recorded)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FraudError' }
+              examples:
+                dailyLimit:
+                  value:
+                    success: false
+                    code: DAILY_LIMIT_EXCEEDED
+                    message: Daily transaction limit of 10000.00 USD exceeded
+                    meta: { limitUsd: '10000.00', usedTodayUsd: '9000.00', remainingTodayUsd: '1000.00', attemptedUsd: '1500.00', resetsAt: '2026-12-19T00:00:00.000Z' }
+                highValueVelocity:
+                  value:
+                    success: false
+                    code: HIGH_VALUE_VELOCITY
+                    message: 'Suspicious activity: more than 3 transactions of 1000 USD or more within 10 minutes. Please try again later.'
+                    meta: { thresholdUsd: '1000.00', windowMinutes: 10, maxCount: 3, recentHighValueCount: 3 }
+                rapidTransactions:
+                  value:
+                    success: false
+                    code: RAPID_TRANSACTIONS
+                    message: 'Suspicious activity: more than 10 transactions in 60 seconds. Please try again later.'
+                    meta: { windowSeconds: 60, maxCount: 10, recentCount: 10 }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /transactions/transfer:
@@ -404,6 +516,30 @@ paths:
                   value: { success: false, message: Validation failed, details: [{ field: amount, message: Amount must be greater than 0 }] }
                 insufficientFunds:
                   value: { success: false, message: Insufficient funds, details: [{ field: amount, message: Available balance is 100.00 USD }] }
+        '403':
+          description: Blocked by the daily limit or a fraud rule (an alert is recorded)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FraudError' }
+              examples:
+                dailyLimit:
+                  value:
+                    success: false
+                    code: DAILY_LIMIT_EXCEEDED
+                    message: Daily transaction limit of 10000.00 USD exceeded
+                    meta: { limitUsd: '10000.00', usedTodayUsd: '9000.00', remainingTodayUsd: '1000.00', attemptedUsd: '1500.00', resetsAt: '2026-12-19T00:00:00.000Z' }
+                highValueVelocity:
+                  value:
+                    success: false
+                    code: HIGH_VALUE_VELOCITY
+                    message: 'Suspicious activity: more than 3 transactions of 1000 USD or more within 10 minutes. Please try again later.'
+                    meta: { thresholdUsd: '1000.00', windowMinutes: 10, maxCount: 3, recentHighValueCount: 3 }
+                rapidTransactions:
+                  value:
+                    success: false
+                    code: RAPID_TRANSACTIONS
+                    message: 'Suspicious activity: more than 10 transactions in 60 seconds. Please try again later.'
+                    meta: { windowSeconds: 60, maxCount: 10, recentCount: 10 }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404':
           description: Recipient not found
@@ -546,6 +682,8 @@ components:
         amount: { type: string, example: '50.00' }
         currency: { type: string, example: USD }
         balanceAfter: { type: string, example: '450.00', description: Wallet balance right after this transaction }
+        amountUsd: { type: string, example: '50.00', description: USD value at the time (used for limits and fraud rules) }
+        isFlagged: { type: boolean, example: false, description: Allowed but flagged for review (e.g. a large transaction) }
         reference: { type: string, format: uuid, description: Shared by both sides of a transfer }
         counterpartyWalletId: { type: string, format: uuid, nullable: true }
         originalAmount: { type: string, nullable: true, example: '100.00', description: Amount before conversion (null if not converted) }
@@ -591,6 +729,26 @@ components:
                 totalPages: { type: integer, example: 1 }
                 hasNextPage: { type: boolean, example: false }
 
+    FraudError:
+      type: object
+      properties:
+        success: { type: boolean, example: false }
+        code: { type: string, enum: [DAILY_LIMIT_EXCEEDED, HIGH_VALUE_VELOCITY, RAPID_TRANSACTIONS] }
+        message: { type: string }
+        meta: { type: object, additionalProperties: true }
+
+    FraudAlert:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        rule: { type: string, enum: [DAILY_LIMIT_EXCEEDED, HIGH_VALUE_VELOCITY, RAPID_TRANSACTIONS, LARGE_TRANSACTION] }
+        action: { type: string, enum: [BLOCKED, FLAGGED] }
+        category: { type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER_OUT] }
+        amountUsd: { type: string, example: '1500.00' }
+        transactionId: { type: string, format: uuid, nullable: true, description: Set for FLAGGED alerts }
+        message: { type: string }
+        createdAt: { type: string, format: date-time }
+
     MoneyMovementResponse:
       type: object
       properties:
@@ -601,6 +759,11 @@ components:
           properties:
             transaction: { $ref: '#/components/schemas/Transaction' }
             conversion: { $ref: '#/components/schemas/Conversion' }
+            warnings:
+              type: array
+              items: { type: string }
+              description: Present when the transaction was allowed but flagged
+              example: [Large transaction of 6000.00 USD flagged for review]
             balance: { type: string, example: '450.00' }
             currency: { type: string, example: USD }
 
@@ -624,6 +787,11 @@ components:
                     amount: { type: string, example: '4619.52' }
                     currency: { type: string, example: INR }
             conversion: { $ref: '#/components/schemas/Conversion' }
+            warnings:
+              type: array
+              items: { type: string }
+              description: Present when the transaction was allowed but flagged
+              example: [Large transaction of 6000.00 USD flagged for review]
             balance: { type: string, example: '450.00' }
             currency: { type: string, example: USD }
 

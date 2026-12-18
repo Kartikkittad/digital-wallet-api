@@ -4,6 +4,7 @@ const prisma = require('../../config/db');
 const ApiError = require('../../utils/ApiError');
 const { formatAmount } = require('../../utils/money');
 const currencyService = require('../currency/currency.service');
+const fraudService = require('../../services/fraud/fraud.service');
 
 const toTransactionDto = (t) => ({
   id: t.id,
@@ -12,6 +13,8 @@ const toTransactionDto = (t) => ({
   amount: formatAmount(t.amount),
   currency: t.currency,
   balanceAfter: formatAmount(t.balanceAfter),
+  amountUsd: formatAmount(t.amountUsd),
+  isFlagged: t.isFlagged,
   reference: t.reference,
   counterpartyWalletId: t.counterpartyWalletId,
   originalAmount: t.originalAmount ? formatAmount(t.originalAmount) : null,
@@ -76,7 +79,10 @@ const conversionFields = (conversion, originalAmount) =>
 const conversionInfo = (conversion, originalAmount) =>
   conversion.rate
     ? {
-        from: { currency: conversion.from, amount: formatAmount(new Prisma.Decimal(originalAmount)) },
+        from: {
+          currency: conversion.from,
+          amount: formatAmount(new Prisma.Decimal(originalAmount)),
+        },
         to: { currency: conversion.to, amount: formatAmount(conversion.amount) },
         rate: conversion.rate.toString(),
         ratesSource: conversion.source,
@@ -84,9 +90,18 @@ const conversionInfo = (conversion, originalAmount) =>
       }
     : null;
 
+// USD value of the requested amount, used by the daily limit and fraud rules
+const usdValue = (table, amount, amountCurrency) =>
+  currencyService.convertWith(table, amount, amountCurrency, 'USD').amount;
+
+const flagWarnings = (flags) => (flags.length ? flags.map((f) => f.message) : undefined);
+
 const insufficientFunds = (wallet) =>
   ApiError.badRequest('Insufficient funds', [
-    { field: 'amount', message: `Available balance is ${formatAmount(wallet.balance)} ${wallet.currency}` },
+    {
+      field: 'amount',
+      message: `Available balance is ${formatAmount(wallet.balance)} ${wallet.currency}`,
+    },
   ]);
 
 // "amount" is in "currency" (defaults to the wallet's currency) and is converted
@@ -94,66 +109,84 @@ const insufficientFunds = (wallet) =>
 const deposit = async ({ userId, amount, currency, description }) => {
   const table = await currencyService.getRateTable(); // network call outside the DB transaction
 
-  return prisma.$transaction(async (tx) => {
-    const wallet = await lockWalletByUserId(tx, userId);
-    const conversion = toWalletCurrency(table, amount, currency ?? wallet.currency, wallet.currency);
-    const balanceAfter = wallet.balance.plus(conversion.amount);
+  return fraudService.withFraudAlerts({ userId, category: 'DEPOSIT' }, () =>
+    prisma.$transaction(async (tx) => {
+      const wallet = await lockWalletByUserId(tx, userId);
+      const amountCurrency = currency ?? wallet.currency;
+      const conversion = toWalletCurrency(table, amount, amountCurrency, wallet.currency);
+      const amountUsd = usdValue(table, amount, amountCurrency);
+      const { flags } = await fraudService.checkTransaction(tx, { walletId: wallet.id, amountUsd });
+      const balanceAfter = wallet.balance.plus(conversion.amount);
 
-    await tx.wallet.update({ where: { id: wallet.id }, data: { balance: balanceAfter } });
-    const transaction = await tx.transaction.create({
-      data: {
-        walletId: wallet.id,
-        type: 'CREDIT',
-        category: 'DEPOSIT',
-        amount: conversion.amount,
+      await tx.wallet.update({ where: { id: wallet.id }, data: { balance: balanceAfter } });
+      const transaction = await tx.transaction.create({
+        data: {
+          walletId: wallet.id,
+          type: 'CREDIT',
+          category: 'DEPOSIT',
+          amount: conversion.amount,
+          currency: wallet.currency,
+          balanceAfter,
+          amountUsd,
+          isFlagged: flags.length > 0,
+          reference: randomUUID(),
+          ...conversionFields(conversion, amount),
+          description: description ?? null,
+        },
+      });
+      await fraudService.recordFlags(tx, { userId, transaction, flags });
+
+      return {
+        transaction: toTransactionDto(transaction),
+        conversion: conversionInfo(conversion, amount),
+        balance: formatAmount(balanceAfter),
         currency: wallet.currency,
-        balanceAfter,
-        reference: randomUUID(),
-        ...conversionFields(conversion, amount),
-        description: description ?? null,
-      },
-    });
-
-    return {
-      transaction: toTransactionDto(transaction),
-      conversion: conversionInfo(conversion, amount),
-      balance: formatAmount(balanceAfter),
-      currency: wallet.currency,
-    };
-  });
+        warnings: flagWarnings(flags),
+      };
+    }),
+  );
 };
 
 const withdraw = async ({ userId, amount, currency, description }) => {
   const table = await currencyService.getRateTable();
 
-  return prisma.$transaction(async (tx) => {
-    const wallet = await lockWalletByUserId(tx, userId);
-    const conversion = toWalletCurrency(table, amount, currency ?? wallet.currency, wallet.currency);
-    if (wallet.balance.lessThan(conversion.amount)) throw insufficientFunds(wallet);
-    const balanceAfter = wallet.balance.minus(conversion.amount);
+  return fraudService.withFraudAlerts({ userId, category: 'WITHDRAWAL' }, () =>
+    prisma.$transaction(async (tx) => {
+      const wallet = await lockWalletByUserId(tx, userId);
+      const amountCurrency = currency ?? wallet.currency;
+      const conversion = toWalletCurrency(table, amount, amountCurrency, wallet.currency);
+      if (wallet.balance.lessThan(conversion.amount)) throw insufficientFunds(wallet);
+      const amountUsd = usdValue(table, amount, amountCurrency);
+      const { flags } = await fraudService.checkTransaction(tx, { walletId: wallet.id, amountUsd });
+      const balanceAfter = wallet.balance.minus(conversion.amount);
 
-    await tx.wallet.update({ where: { id: wallet.id }, data: { balance: balanceAfter } });
-    const transaction = await tx.transaction.create({
-      data: {
-        walletId: wallet.id,
-        type: 'DEBIT',
-        category: 'WITHDRAWAL',
-        amount: conversion.amount,
+      await tx.wallet.update({ where: { id: wallet.id }, data: { balance: balanceAfter } });
+      const transaction = await tx.transaction.create({
+        data: {
+          walletId: wallet.id,
+          type: 'DEBIT',
+          category: 'WITHDRAWAL',
+          amount: conversion.amount,
+          currency: wallet.currency,
+          balanceAfter,
+          amountUsd,
+          isFlagged: flags.length > 0,
+          reference: randomUUID(),
+          ...conversionFields(conversion, amount),
+          description: description ?? null,
+        },
+      });
+      await fraudService.recordFlags(tx, { userId, transaction, flags });
+
+      return {
+        transaction: toTransactionDto(transaction),
+        conversion: conversionInfo(conversion, amount),
+        balance: formatAmount(balanceAfter),
         currency: wallet.currency,
-        balanceAfter,
-        reference: randomUUID(),
-        ...conversionFields(conversion, amount),
-        description: description ?? null,
-      },
-    });
-
-    return {
-      transaction: toTransactionDto(transaction),
-      conversion: conversionInfo(conversion, amount),
-      balance: formatAmount(balanceAfter),
-      currency: wallet.currency,
-    };
-  });
+        warnings: flagWarnings(flags),
+      };
+    }),
+  );
 };
 
 // "amount" is in "currency" (defaults to the sender's wallet currency). The sender is
@@ -171,64 +204,74 @@ const transfer = async ({ userId, recipientEmail, amount, currency, description 
 
   const table = await currencyService.getRateTable();
 
-  return prisma.$transaction(async (tx) => {
-    const wallets = await lockWalletsByIds(tx, [sender.id, recipient.wallet.id]);
-    const from = wallets.get(sender.id);
-    const to = wallets.get(recipient.wallet.id);
+  return fraudService.withFraudAlerts({ userId, category: 'TRANSFER_OUT' }, () =>
+    prisma.$transaction(async (tx) => {
+      const wallets = await lockWalletsByIds(tx, [sender.id, recipient.wallet.id]);
+      const from = wallets.get(sender.id);
+      const to = wallets.get(recipient.wallet.id);
 
-    const amountCurrency = currency ?? from.currency;
-    const debit = toWalletCurrency(table, amount, amountCurrency, from.currency);
-    const credit = toWalletCurrency(table, amount, amountCurrency, to.currency);
-    if (from.balance.lessThan(debit.amount)) throw insufficientFunds(from);
+      const amountCurrency = currency ?? from.currency;
+      const debit = toWalletCurrency(table, amount, amountCurrency, from.currency);
+      const credit = toWalletCurrency(table, amount, amountCurrency, to.currency);
+      if (from.balance.lessThan(debit.amount)) throw insufficientFunds(from);
+      // Limits and fraud rules apply to the sender only
+      const amountUsd = usdValue(table, amount, amountCurrency);
+      const { flags } = await fraudService.checkTransaction(tx, { walletId: from.id, amountUsd });
 
-    const fromBalanceAfter = from.balance.minus(debit.amount);
-    const toBalanceAfter = to.balance.plus(credit.amount);
-    const reference = randomUUID();
+      const fromBalanceAfter = from.balance.minus(debit.amount);
+      const toBalanceAfter = to.balance.plus(credit.amount);
+      const reference = randomUUID();
 
-    await tx.wallet.update({ where: { id: from.id }, data: { balance: fromBalanceAfter } });
-    await tx.wallet.update({ where: { id: to.id }, data: { balance: toBalanceAfter } });
+      await tx.wallet.update({ where: { id: from.id }, data: { balance: fromBalanceAfter } });
+      await tx.wallet.update({ where: { id: to.id }, data: { balance: toBalanceAfter } });
 
-    const debitTx = await tx.transaction.create({
-      data: {
-        walletId: from.id,
-        type: 'DEBIT',
-        category: 'TRANSFER_OUT',
-        amount: debit.amount,
+      const debitTx = await tx.transaction.create({
+        data: {
+          walletId: from.id,
+          type: 'DEBIT',
+          category: 'TRANSFER_OUT',
+          amount: debit.amount,
+          currency: from.currency,
+          balanceAfter: fromBalanceAfter,
+          amountUsd,
+          isFlagged: flags.length > 0,
+          reference,
+          counterpartyWalletId: to.id,
+          ...conversionFields(debit, amount),
+          description: description ?? null,
+        },
+      });
+      await tx.transaction.create({
+        data: {
+          walletId: to.id,
+          type: 'CREDIT',
+          category: 'TRANSFER_IN',
+          amount: credit.amount,
+          currency: to.currency,
+          balanceAfter: toBalanceAfter,
+          amountUsd,
+          reference,
+          counterpartyWalletId: from.id,
+          ...conversionFields(credit, amount),
+          description: description ?? null,
+        },
+      });
+      await fraudService.recordFlags(tx, { userId, transaction: debitTx, flags });
+
+      return {
+        transaction: toTransactionDto(debitTx),
+        recipient: {
+          name: recipient.name,
+          email: recipient.email,
+          received: { amount: formatAmount(credit.amount), currency: to.currency },
+        },
+        conversion: conversionInfo(debit, amount),
+        balance: formatAmount(fromBalanceAfter),
         currency: from.currency,
-        balanceAfter: fromBalanceAfter,
-        reference,
-        counterpartyWalletId: to.id,
-        ...conversionFields(debit, amount),
-        description: description ?? null,
-      },
-    });
-    await tx.transaction.create({
-      data: {
-        walletId: to.id,
-        type: 'CREDIT',
-        category: 'TRANSFER_IN',
-        amount: credit.amount,
-        currency: to.currency,
-        balanceAfter: toBalanceAfter,
-        reference,
-        counterpartyWalletId: from.id,
-        ...conversionFields(credit, amount),
-        description: description ?? null,
-      },
-    });
-
-    return {
-      transaction: toTransactionDto(debitTx),
-      recipient: {
-        name: recipient.name,
-        email: recipient.email,
-        received: { amount: formatAmount(credit.amount), currency: to.currency },
-      },
-      conversion: conversionInfo(debit, amount),
-      balance: formatAmount(fromBalanceAfter),
-      currency: from.currency,
-    };
-  });
+        warnings: flagWarnings(flags),
+      };
+    }),
+  );
 };
 
 const getWalletIdForUser = async (userId) => {

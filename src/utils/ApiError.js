@@ -1,8 +1,11 @@
 class ApiError extends Error {
-  constructor(statusCode, message, details) {
+  // code: machine-readable reason (e.g. DAILY_LIMIT_EXCEEDED); meta: extra data for the client
+  constructor(statusCode, message, details, { code, meta } = {}) {
     super(message);
     this.statusCode = statusCode;
     this.details = details;
+    this.code = code;
+    this.meta = meta;
   }
 
   static badRequest(message, details) {

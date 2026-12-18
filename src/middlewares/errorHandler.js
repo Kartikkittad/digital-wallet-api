@@ -19,7 +19,9 @@ const errorHandler = (err, req, res, next) => {
     success: false,
     message: statusCode === 500 ? 'Internal server error' : err.message,
   };
+  if (err.code) body.code = err.code;
   if (err.details) body.details = err.details;
+  if (err.meta) body.meta = err.meta;
   if (statusCode === 500 && nodeEnv === 'development') body.stack = err.stack;
 
   return res.status(statusCode).json(body);

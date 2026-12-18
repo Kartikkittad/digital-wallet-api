@@ -11,8 +11,8 @@ A mini digital wallet REST API built with **Node.js, Express 5, PostgreSQL and P
 | 3 | Fund transactions (add, transfer, withdraw) | ✅ Done |
 | 4 | Transaction history | ✅ Done |
 | F1 | Multi-currency support | ✅ Done |
-| F2 | Fraud detection & daily limits | ⏳ Next |
-| F3 | Rate limiting & throttling | ⏳ |
+| F2 | Fraud detection & daily limits | ✅ Done |
+| F3 | Rate limiting & throttling | ⏳ Next |
 
 ## Tech stack
 
@@ -45,6 +45,10 @@ Copy-Item .env.example .env       # Windows PowerShell
 | `EXCHANGE_RATE_PROVIDER` | `live` (default) or `static` (built-in rates only, no network) |
 | `EXCHANGE_RATE_API_URL` | Rate source (default `https://open.er-api.com/v6/latest/USD`, free, no key) |
 | `EXCHANGE_RATE_CACHE_MINUTES` | How long live rates are cached (default `60`) |
+| `DAILY_LIMIT_USD` | Daily limit per user (default `10000`) |
+| `HIGH_VALUE_THRESHOLD_USD`, `HIGH_VALUE_MAX_COUNT`, `HIGH_VALUE_WINDOW_MINUTES` | High-value burst rule (defaults `1000`, `3`, `10`) |
+| `RAPID_MAX_COUNT`, `RAPID_WINDOW_SECONDS` | Rapid-fire rule (defaults `10`, `60`) |
+| `LARGE_TRANSACTION_USD` | Single transactions this large are flagged (default `5000`) |
 
 ### 4. Create the database tables
 ```bash
@@ -166,6 +170,41 @@ Supported: `USD, EUR, GBP, INR, JPY, AUD, CAD, CHF, CNY, SGD, AED`
 - **Rounding:** converted amounts are rounded half-up to 2 decimals. An amount that rounds to `0.00` (e.g. 0.01 INR into USD) is rejected.
 - **No network inside DB transactions:** rates are fetched first, then the wallet is locked and the conversion applied, so a slow rate API never holds a database lock.
 
+### Fraud detection and daily limits
+
+Every deposit, withdrawal and outgoing transfer is checked before it is applied. All rules use USD, so they work the same for every wallet currency: each transaction stores its USD value (`amountUsd`) at the time it happened.
+
+| Rule | Default | Action |
+|------|---------|--------|
+| `DAILY_LIMIT_EXCEEDED` | Total of deposits, withdrawals and transfers out above **$10,000 per UTC day** | Blocked (`403`) |
+| `HIGH_VALUE_VELOCITY` | More than **3 transactions of $1,000+ within 10 minutes** | Blocked (`403`) |
+| `RAPID_TRANSACTIONS` | More than **10 transactions within 60 seconds** (any size) | Blocked (`403`) |
+| `LARGE_TRANSACTION` | A single transaction of **$5,000+** | Allowed, flagged for review |
+
+All thresholds can be changed in `.env`.
+
+| Method | Endpoint | Auth | Description |
+|--------|----------|------|-------------|
+| GET | `/wallet/limits` | Bearer token | Today's usage, remaining amount, reset time, and the active rules |
+| GET | `/fraud/alerts` | Bearer token | Your alerts, newest first (`page`, `limit`) |
+
+A blocked request returns `403` with a machine-readable `code` and details in `meta`:
+```json
+{
+  "success": false,
+  "code": "DAILY_LIMIT_EXCEEDED",
+  "message": "Daily transaction limit of 10000.00 USD exceeded",
+  "meta": { "limitUsd": "10000.00", "usedTodayUsd": "9000.00", "remainingTodayUsd": "1000.00", "attemptedUsd": "1500.00", "resetsAt": "2026-12-19T00:00:00.000Z" }
+}
+```
+A flagged transaction succeeds normally, with `"isFlagged": true` and a `warnings` array in the response.
+
+**How it works**
+- **What counts:** deposits, withdrawals and transfers out, i.e. what the user starts. Incoming transfers and currency conversions never count, so nobody can block your account by sending you money.
+- **Checked under the wallet lock:** rules run inside the same database transaction, after the wallet row is locked, so parallel requests can't slip past a limit. Tested with 20 simultaneous deposits of $900: exactly 11 succeed ($9,900) and 9 are blocked.
+- **Every rule that fires is logged** in the `fraud_alerts` table. A BLOCKED request's database transaction is rolled back, so its alert is written separately afterwards and is never lost. FLAGGED alerts link to the transaction.
+- **The day** is the UTC calendar day. `resetsAt` tells the client when the limit resets.
+
 ### Transactions
 
 | Method | Endpoint | Auth | Description |
@@ -188,7 +227,7 @@ Supported: `USD, EUR, GBP, INR, JPY, AUD, CAD, CHF, CNY, SGD, AED`
 { "recipientEmail": "bob@example.com", "amount": 10, "currency": "GBP" }   // each side converted to its own currency
 ```
 
-Successful calls return `201` with the recorded `transaction` and your new `balance`. Errors: `400` validation failed, insufficient funds, transfer to yourself, or amount too small after conversion; `404` recipient not found.
+Successful calls return `201` with the recorded `transaction` and your new `balance`. Errors: `400` validation failed, insufficient funds, transfer to yourself, or amount too small after conversion; `403` blocked by the daily limit or a fraud rule (see below); `404` recipient not found.
 
 #### Transaction history: `GET /transactions`
 
@@ -239,6 +278,8 @@ Example: `GET /transactions?type=DEBIT&from=2026-12-01&to=2026-12-31&page=1&limi
 | `category` | Reason: `DEPOSIT`, `WITHDRAWAL`, `TRANSFER_IN`, `TRANSFER_OUT`, `CURRENCY_CONVERSION` |
 | `amount` | Always positive; direction comes from `type` |
 | `balanceAfter` | Wallet balance right after this transaction (running balance) |
+| `amountUsd` | USD value at the time of the transaction (used for limits and fraud rules) |
+| `isFlagged` | `true` if allowed but flagged for review by a fraud rule |
 | `reference` | Operation id. Both rows of a transfer share it |
 | `originalAmount`, `originalCurrency`, `exchangeRate` | Set when the amount was converted; `null` otherwise |
 | `counterparty` | The other user in a transfer; `null` for deposits and withdrawals |
@@ -254,7 +295,7 @@ Example: `GET /transactions?type=DEBIT&from=2026-12-01&to=2026-12-31&page=1&limi
 
 ## Postman
 
-Import `docs/postman_collection.json`. It has folders for **Auth**, **Wallet**, **Transactions** and **Currencies**.
+Import `docs/postman_collection.json`. It has folders for **Auth**, **Wallet**, **Transactions**, **Fraud & Limits** and **Currencies**.
 
 - **Register** and **Login** save the token to the `token` collection variable, and every protected request uses it automatically.
 - **History** saves the first transaction's id to `transactionId`, so **Get Transaction by ID** works right after.
@@ -264,13 +305,16 @@ Import `docs/postman_collection.json`. It has folders for **Auth**, **Wallet**, 
 ## Project structure
 ```
 src/
-├── config/          # env, Prisma client, Swagger, currencies
+├── config/          # env, Prisma client, Swagger, currencies, limits
 ├── middlewares/     # auth, validate, errorHandler
 ├── modules/
 │   ├── auth/        # routes, controller, service, validation
 │   ├── wallet/      # routes, controller, service, validation
 │   ├── transaction/ # deposit, withdraw, transfer, history
-│   └── currency/    # supported currencies, exchange rates, conversion
+│   ├── currency/    # supported currencies, exchange rates, conversion
+│   └── fraud/       # limits and alerts endpoints
+├── services/
+│   └── fraud/       # fraud rules and daily limit checks
 ├── utils/           # ApiError, money formatting, shared validators
 ├── app.js           # Express app
 └── server.js        # entry point
@@ -337,7 +381,10 @@ Exact versions are pinned in `package.json` and `package-lock.json`.
 - **Every currency uses 2 decimal places,** including JPY, which normally has none, to keep storage and maths uniform.
 - **Exchange rates are cached in memory** in the server process. Each server instance keeps its own cache, and it resets on restart.
 - **Exchange rates update once a day** at the source, so they are indicative, not real-time market rates.
-- **Per-transaction maximum** is `1000000` in the currency given. Daily limits come with fraud detection (F2).
+- **Per-transaction maximum** is `1000000` in the currency given, on top of the daily USD limit.
+- **Fraud rules are fixed thresholds,** not machine learning or device and location checks. Blocked requests are logged but the account is not frozen; there is no admin role to review alerts yet.
+- **Limits use the UTC day,** not the user's local time zone.
+- **Existing transactions were given a USD value** by the fraud migration using the built-in rate snapshot, since the rates at their original time weren't stored.
 - **JWTs are stateless.** There is no logout, token revocation or refresh token. A token is valid until it expires (`JWT_EXPIRES_IN`).
 - **No automated test suite yet.** Each module was tested manually and with scripted HTTP calls, including the concurrency checks described above.
 - **Swagger UI is served before `helmet`** because helmet's Content Security Policy would block the Swagger UI assets. All API routes still get helmet's headers.

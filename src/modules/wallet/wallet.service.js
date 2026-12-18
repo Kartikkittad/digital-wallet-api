@@ -49,6 +49,7 @@ const changeCurrency = async (userId, currency) => {
 
     if (wallet.balance.greaterThan(0)) {
       const reference = randomUUID();
+      const amountUsd = currencyService.convertWith(table, wallet.balance, wallet.currency, 'USD').amount;
       const description = `Wallet currency changed from ${wallet.currency} to ${currency}`;
       await tx.transaction.create({
         data: {
@@ -58,6 +59,7 @@ const changeCurrency = async (userId, currency) => {
           amount: wallet.balance,
           currency: wallet.currency,
           balanceAfter: 0,
+          amountUsd,
           reference,
           description,
         },
@@ -72,6 +74,7 @@ const changeCurrency = async (userId, currency) => {
             amount: conversion.amount,
             currency,
             balanceAfter: conversion.amount,
+            amountUsd,
             reference,
             originalAmount: wallet.balance,
             originalCurrency: wallet.currency,
