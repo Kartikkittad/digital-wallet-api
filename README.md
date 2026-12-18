@@ -1,0 +1,115 @@
+# Digital Wallet API
+
+A mini digital wallet REST API built with **Node.js, Express 5, PostgreSQL and Prisma**.
+
+> Work in progress. Built one module at a time.
+
+| # | Module | Status |
+|---|--------|--------|
+| 1 | User registration & authentication (JWT) | ✅ Done |
+| 2 | Wallet management | ⏳ Next |
+| 3 | Fund transactions (add, transfer, withdraw) | ⏳ |
+| 4 | Transaction history | ⏳ |
+| F1 | Multi-currency support | ⏳ |
+| F2 | Fraud detection & daily limits | ⏳ |
+| F3 | Rate limiting & throttling | ⏳ |
+
+## Tech stack
+
+- **Express 5**: async errors are passed to the error handler automatically
+- **Prisma 6** with **PostgreSQL**
+- **jsonwebtoken** for JWT auth, **bcryptjs** for password hashing
+- **zod** for request validation
+- **helmet**, **cors**, **morgan**
+
+## Getting started
+
+### 1. Prerequisites
+- Node.js 18 or newer
+- PostgreSQL installed locally
+
+### 2. Install
+```bash
+npm install
+```
+
+### 3. Configure environment
+Copy `.env.example` to `.env` and fill in your values:
+```bash
+cp .env.example .env
+```
+| Variable | Description |
+|----------|-------------|
+| `PORT` | Port the API listens on (default `3000`) |
+| `DATABASE_URL` | PostgreSQL connection string |
+| `JWT_SECRET` | Secret used to sign JWTs |
+| `JWT_EXPIRES_IN` | Token lifetime, e.g. `1d`, `12h` |
+| `BCRYPT_SALT_ROUNDS` | bcrypt cost factor (default `10`) |
+
+### 4. Create the database tables
+```bash
+npm run db:migrate
+```
+(Prisma creates the `digital_wallet` database if it does not exist.)
+
+### 5. Run
+```bash
+npm run dev     # with auto-reload
+npm start       # production mode
+```
+Health check: `GET http://localhost:3000/health`
+
+## API reference
+
+Base URL: `http://localhost:3000/api/v1`
+
+All responses share one shape:
+```json
+{ "success": true, "message": "...", "data": { } }
+{ "success": false, "message": "...", "details": [ ] }
+```
+
+### Auth
+
+| Method | Endpoint | Auth | Description |
+|--------|----------|------|-------------|
+| POST | `/auth/register` | No | Register a new user |
+| POST | `/auth/login` | No | Log in and get a JWT |
+| GET | `/auth/me` | Bearer token | Get the logged-in user |
+
+#### `POST /auth/register`
+```json
+{ "name": "Alice", "email": "alice@example.com", "password": "secret123" }
+```
+Rules: name 2–100 chars; valid email (stored lowercase); password 8–72 chars with at least one letter and one number.
+
+Responses: `201` created (returns `user` and `token`), `400` validation failed, `409` email already registered.
+
+#### `POST /auth/login`
+```json
+{ "email": "alice@example.com", "password": "secret123" }
+```
+Responses: `200` (returns `user` and `token`), `401` invalid email or password.
+
+#### `GET /auth/me`
+Header: `Authorization: Bearer <token>`
+
+Responses: `200` user details, `401` missing, invalid or expired token.
+
+## Postman
+
+Import `docs/postman_collection.json`. The **Login** and **Register** requests save the token to a collection variable automatically, so **Me** works right after.
+
+## Project structure
+```
+src/
+├── config/          # env loading, Prisma client
+├── middlewares/     # auth, validate, errorHandler
+├── modules/
+│   └── auth/        # routes, controller, service, validation
+├── utils/           # ApiError
+├── app.js           # Express app
+└── server.js        # entry point
+prisma/              # schema and migrations
+docs/                # Postman collection
+```
