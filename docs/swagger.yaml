@@ -18,6 +18,8 @@ servers:
 tags:
   - name: Auth
     description: User registration and authentication
+  - name: Wallet
+    description: Each user has exactly one wallet, created automatically at registration
   - name: Health
 
 paths:
@@ -96,6 +98,57 @@ paths:
                       user: { $ref: '#/components/schemas/User' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /wallet:
+    get:
+      tags: [Wallet]
+      summary: Get the authenticated user's wallet
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Wallet details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  data:
+                    type: object
+                    properties:
+                      wallet: { $ref: '#/components/schemas/Wallet' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Wallet not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /wallet/balance:
+    get:
+      tags: [Wallet]
+      summary: Check wallet balance
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Current balance
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  data:
+                    type: object
+                    properties:
+                      balance: { type: string, example: '0.00' }
+                      currency: { type: string, example: USD }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Wallet not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /health:
     get:
       tags: [Health]
@@ -143,6 +196,18 @@ components:
         name: { type: string }
         email: { type: string, format: email }
         createdAt: { type: string, format: date-time }
+
+    Wallet:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        balance:
+          type: string
+          description: Sent as a string with 2 decimals to avoid floating-point rounding
+          example: '0.00'
+        currency: { type: string, example: USD, description: ISO 4217 currency code }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
 
     AuthResponse:
       type: object

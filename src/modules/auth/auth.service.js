@@ -17,8 +17,9 @@ const register = async ({ name, email, password }) => {
 
   const hashed = await bcrypt.hash(password, bcryptSaltRounds);
   try {
+    // Nested create runs in one transaction: a user is never left without a wallet
     const user = await prisma.user.create({
-      data: { name, email, password: hashed },
+      data: { name, email, password: hashed, wallet: { create: {} } },
       select: publicUser,
     });
     return { user, token: signToken(user) };

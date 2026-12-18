@@ -7,8 +7,8 @@ A mini digital wallet REST API built with **Node.js, Express 5, PostgreSQL and P
 | # | Module | Status |
 |---|--------|--------|
 | 1 | User registration & authentication (JWT) | ✅ Done |
-| 2 | Wallet management | ⏳ Next |
-| 3 | Fund transactions (add, transfer, withdraw) | ⏳ |
+| 2 | Wallet management | ✅ Done |
+| 3 | Fund transactions (add, transfer, withdraw) | ⏳ Next |
 | 4 | Transaction history | ⏳ |
 | F1 | Multi-currency support | ⏳ |
 | F2 | Fraud detection & daily limits | ⏳ |
@@ -103,6 +103,36 @@ Header: `Authorization: Bearer <token>`
 
 Responses: `200` user details, `401` missing, invalid or expired token.
 
+### Wallet
+
+Every user gets exactly one wallet, created automatically in the same database transaction as their account (the database also enforces one wallet per user). New wallets start at `0.00` in `USD`. Amounts are returned as strings with 2 decimals so no precision is lost.
+
+| Method | Endpoint | Auth | Description |
+|--------|----------|------|-------------|
+| GET | `/wallet` | Bearer token | Get the user's wallet |
+| GET | `/wallet/balance` | Bearer token | Get the current balance |
+
+#### `GET /wallet`
+```json
+{
+  "success": true,
+  "data": {
+    "wallet": {
+      "id": "8f1c...",
+      "balance": "0.00",
+      "currency": "USD",
+      "createdAt": "2026-12-18T09:00:00.000Z",
+      "updatedAt": "2026-12-18T09:00:00.000Z"
+    }
+  }
+}
+```
+
+#### `GET /wallet/balance`
+```json
+{ "success": true, "data": { "balance": "0.00", "currency": "USD" } }
+```
+
 ## Postman
 
 Import `docs/postman_collection.json`. The **Login** and **Register** requests save the token to a collection variable automatically, so **Me** works right after.
@@ -113,8 +143,9 @@ src/
 ├── config/          # env loading, Prisma client, Swagger setup
 ├── middlewares/     # auth, validate, errorHandler
 ├── modules/
-│   └── auth/        # routes, controller, service, validation
-├── utils/           # ApiError
+│   ├── auth/        # routes, controller, service, validation
+│   └── wallet/      # routes, controller, service
+├── utils/           # ApiError, money formatting
 ├── app.js           # Express app
 └── server.js        # entry point
 prisma/              # schema and migrations
