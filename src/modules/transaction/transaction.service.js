@@ -3,6 +3,7 @@ const { Prisma } = require('@prisma/client');
 const prisma = require('../../config/db');
 const ApiError = require('../../utils/ApiError');
 const { formatAmount } = require('../../utils/money');
+const currencyService = require('../currency/currency.service');
 
 const toTransactionDto = (t) => ({
   id: t.id,
@@ -13,6 +14,9 @@ const toTransactionDto = (t) => ({
   balanceAfter: formatAmount(t.balanceAfter),
   reference: t.reference,
   counterpartyWalletId: t.counterpartyWalletId,
+  originalAmount: t.originalAmount ? formatAmount(t.originalAmount) : null,
+  originalCurrency: t.originalCurrency,
+  exchangeRate: t.exchangeRate ? t.exchangeRate.toString() : null,
   // Present when the query included the counterparty wallet's owner
   ...(t.counterpartyWallet !== undefined && {
     counterparty: t.counterpartyWallet
@@ -49,12 +53,51 @@ const lockWalletsByIds = async (tx, ids) => {
   return new Map(rows.map((w) => [w.id, w]));
 };
 
-const deposit = async ({ userId, amount, description }) => {
-  const value = new Prisma.Decimal(amount);
+// Converts the requested amount into the wallet's currency. Rejects amounts
+// that round to 0.00 after conversion (e.g. 0.01 JPY into USD).
+const toWalletCurrency = (table, amount, amountCurrency, walletCurrency) => {
+  const conversion = currencyService.convertWith(table, amount, amountCurrency, walletCurrency);
+  if (!conversion.amount.greaterThan(0)) {
+    throw ApiError.badRequest('Amount is too small after currency conversion');
+  }
+  return conversion;
+};
+
+// Extra columns stored when an amount was converted
+const conversionFields = (conversion, originalAmount) =>
+  conversion.rate
+    ? {
+        originalAmount: new Prisma.Decimal(originalAmount),
+        originalCurrency: conversion.from,
+        exchangeRate: conversion.rate,
+      }
+    : {};
+
+const conversionInfo = (conversion, originalAmount) =>
+  conversion.rate
+    ? {
+        from: { currency: conversion.from, amount: formatAmount(new Prisma.Decimal(originalAmount)) },
+        to: { currency: conversion.to, amount: formatAmount(conversion.amount) },
+        rate: conversion.rate.toString(),
+        ratesSource: conversion.source,
+        ratesUpdatedAt: conversion.ratesUpdatedAt,
+      }
+    : null;
+
+const insufficientFunds = (wallet) =>
+  ApiError.badRequest('Insufficient funds', [
+    { field: 'amount', message: `Available balance is ${formatAmount(wallet.balance)} ${wallet.currency}` },
+  ]);
+
+// "amount" is in "currency" (defaults to the wallet's currency) and is converted
+// into the wallet's currency before it is applied.
+const deposit = async ({ userId, amount, currency, description }) => {
+  const table = await currencyService.getRateTable(); // network call outside the DB transaction
 
   return prisma.$transaction(async (tx) => {
     const wallet = await lockWalletByUserId(tx, userId);
-    const balanceAfter = wallet.balance.plus(value);
+    const conversion = toWalletCurrency(table, amount, currency ?? wallet.currency, wallet.currency);
+    const balanceAfter = wallet.balance.plus(conversion.amount);
 
     await tx.wallet.update({ where: { id: wallet.id }, data: { balance: balanceAfter } });
     const transaction = await tx.transaction.create({
@@ -62,33 +105,32 @@ const deposit = async ({ userId, amount, description }) => {
         walletId: wallet.id,
         type: 'CREDIT',
         category: 'DEPOSIT',
-        amount: value,
+        amount: conversion.amount,
         currency: wallet.currency,
         balanceAfter,
         reference: randomUUID(),
+        ...conversionFields(conversion, amount),
         description: description ?? null,
       },
     });
 
     return {
       transaction: toTransactionDto(transaction),
+      conversion: conversionInfo(conversion, amount),
       balance: formatAmount(balanceAfter),
       currency: wallet.currency,
     };
   });
 };
 
-const withdraw = async ({ userId, amount, description }) => {
-  const value = new Prisma.Decimal(amount);
+const withdraw = async ({ userId, amount, currency, description }) => {
+  const table = await currencyService.getRateTable();
 
   return prisma.$transaction(async (tx) => {
     const wallet = await lockWalletByUserId(tx, userId);
-    if (wallet.balance.lessThan(value)) {
-      throw ApiError.badRequest('Insufficient funds', [
-        { field: 'amount', message: `Available balance is ${formatAmount(wallet.balance)} ${wallet.currency}` },
-      ]);
-    }
-    const balanceAfter = wallet.balance.minus(value);
+    const conversion = toWalletCurrency(table, amount, currency ?? wallet.currency, wallet.currency);
+    if (wallet.balance.lessThan(conversion.amount)) throw insufficientFunds(wallet);
+    const balanceAfter = wallet.balance.minus(conversion.amount);
 
     await tx.wallet.update({ where: { id: wallet.id }, data: { balance: balanceAfter } });
     const transaction = await tx.transaction.create({
@@ -96,25 +138,27 @@ const withdraw = async ({ userId, amount, description }) => {
         walletId: wallet.id,
         type: 'DEBIT',
         category: 'WITHDRAWAL',
-        amount: value,
+        amount: conversion.amount,
         currency: wallet.currency,
         balanceAfter,
         reference: randomUUID(),
+        ...conversionFields(conversion, amount),
         description: description ?? null,
       },
     });
 
     return {
       transaction: toTransactionDto(transaction),
+      conversion: conversionInfo(conversion, amount),
       balance: formatAmount(balanceAfter),
       currency: wallet.currency,
     };
   });
 };
 
-const transfer = async ({ userId, recipientEmail, amount, description }) => {
-  const value = new Prisma.Decimal(amount);
-
+// "amount" is in "currency" (defaults to the sender's wallet currency). The sender is
+// debited in their currency and the recipient credited in theirs, each converted.
+const transfer = async ({ userId, recipientEmail, amount, currency, description }) => {
   const recipient = await prisma.user.findUnique({
     where: { email: recipientEmail },
     select: { id: true, name: true, email: true, wallet: { select: { id: true } } },
@@ -125,38 +169,36 @@ const transfer = async ({ userId, recipientEmail, amount, description }) => {
   const sender = await prisma.wallet.findUnique({ where: { userId }, select: { id: true } });
   if (!sender) throw ApiError.notFound('Wallet not found');
 
+  const table = await currencyService.getRateTable();
+
   return prisma.$transaction(async (tx) => {
     const wallets = await lockWalletsByIds(tx, [sender.id, recipient.wallet.id]);
     const from = wallets.get(sender.id);
     const to = wallets.get(recipient.wallet.id);
 
-    // Cross-currency conversion is added with the multi-currency feature
-    if (from.currency !== to.currency) {
-      throw ApiError.badRequest('Sender and recipient wallets use different currencies');
-    }
-    if (from.balance.lessThan(value)) {
-      throw ApiError.badRequest('Insufficient funds', [
-        { field: 'amount', message: `Available balance is ${formatAmount(from.balance)} ${from.currency}` },
-      ]);
-    }
+    const amountCurrency = currency ?? from.currency;
+    const debit = toWalletCurrency(table, amount, amountCurrency, from.currency);
+    const credit = toWalletCurrency(table, amount, amountCurrency, to.currency);
+    if (from.balance.lessThan(debit.amount)) throw insufficientFunds(from);
 
-    const fromBalanceAfter = from.balance.minus(value);
-    const toBalanceAfter = to.balance.plus(value);
+    const fromBalanceAfter = from.balance.minus(debit.amount);
+    const toBalanceAfter = to.balance.plus(credit.amount);
     const reference = randomUUID();
 
     await tx.wallet.update({ where: { id: from.id }, data: { balance: fromBalanceAfter } });
     await tx.wallet.update({ where: { id: to.id }, data: { balance: toBalanceAfter } });
 
-    const debit = await tx.transaction.create({
+    const debitTx = await tx.transaction.create({
       data: {
         walletId: from.id,
         type: 'DEBIT',
         category: 'TRANSFER_OUT',
-        amount: value,
+        amount: debit.amount,
         currency: from.currency,
         balanceAfter: fromBalanceAfter,
         reference,
         counterpartyWalletId: to.id,
+        ...conversionFields(debit, amount),
         description: description ?? null,
       },
     });
@@ -165,18 +207,24 @@ const transfer = async ({ userId, recipientEmail, amount, description }) => {
         walletId: to.id,
         type: 'CREDIT',
         category: 'TRANSFER_IN',
-        amount: value,
+        amount: credit.amount,
         currency: to.currency,
         balanceAfter: toBalanceAfter,
         reference,
         counterpartyWalletId: from.id,
+        ...conversionFields(credit, amount),
         description: description ?? null,
       },
     });
 
     return {
-      transaction: toTransactionDto(debit),
-      recipient: { name: recipient.name, email: recipient.email },
+      transaction: toTransactionDto(debitTx),
+      recipient: {
+        name: recipient.name,
+        email: recipient.email,
+        received: { amount: formatAmount(credit.amount), currency: to.currency },
+      },
+      conversion: conversionInfo(debit, amount),
       balance: formatAmount(fromBalanceAfter),
       currency: from.currency,
     };

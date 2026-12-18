@@ -46,10 +46,12 @@ enum TransactionCategory {
   WITHDRAWAL
   TRANSFER_IN
   TRANSFER_OUT
+  CURRENCY_CONVERSION
 }
 
 // One row per balance change on one wallet. A transfer writes two rows
 // (TRANSFER_OUT on the sender, TRANSFER_IN on the receiver) sharing one reference.
+// Changing wallet currency writes two CURRENCY_CONVERSION rows (DEBIT old, CREDIT new).
 model Transaction {
   id                   String              @id @default(uuid())
   walletId             String
@@ -60,6 +62,11 @@ model Transaction {
   balanceAfter         Decimal             @db.Decimal(18, 2)
   reference            String
   counterpartyWalletId String?
+  // Set when the amount was converted: what was sent/asked for, and the rate used
+  // (units of "currency" per 1 unit of originalCurrency)
+  originalAmount       Decimal?            @db.Decimal(18, 2)
+  originalCurrency     String?             @db.VarChar(3)
+  exchangeRate         Decimal?            @db.Decimal(18, 8)
   description          String?             @db.VarChar(255)
   createdAt            DateTime            @default(now())
 

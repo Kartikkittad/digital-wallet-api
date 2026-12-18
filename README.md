@@ -10,23 +10,19 @@ A mini digital wallet REST API built with **Node.js, Express 5, PostgreSQL and P
 | 2 | Wallet management | ✅ Done |
 | 3 | Fund transactions (add, transfer, withdraw) | ✅ Done |
 | 4 | Transaction history | ✅ Done |
-| F1 | Multi-currency support | ⏳ Next |
-| F2 | Fraud detection & daily limits | ⏳ |
+| F1 | Multi-currency support | ✅ Done |
+| F2 | Fraud detection & daily limits | ⏳ Next |
 | F3 | Rate limiting & throttling | ⏳ |
 
 ## Tech stack
 
-- **Express 5**: async errors are passed to the error handler automatically
-- **Prisma 6** with **PostgreSQL**
-- **jsonwebtoken** for JWT auth, **bcryptjs** for password hashing
-- **zod** for request validation
-- **helmet**, **cors**, **morgan**
+Node.js, Express 5, PostgreSQL and Prisma 6. Every external package, service and tool is listed in [Dependencies and external sources](#dependencies-and-external-sources).
 
 ## Getting started
 
 ### 1. Prerequisites
-- Node.js 18 or newer
-- PostgreSQL installed locally
+- Node.js 18.18 or newer (required by Prisma 6; developed on Node 22)
+- PostgreSQL 13 or newer, installed locally (a migration uses `gen_random_uuid()`, available from 13; developed on PostgreSQL 18)
 
 ### 2. Install
 ```bash
@@ -36,7 +32,8 @@ npm install
 ### 3. Configure environment
 Copy `.env.example` to `.env` and fill in your values:
 ```bash
-cp .env.example .env
+cp .env.example .env              # macOS / Linux / Git Bash
+Copy-Item .env.example .env       # Windows PowerShell
 ```
 | Variable | Description |
 |----------|-------------|
@@ -45,12 +42,25 @@ cp .env.example .env
 | `JWT_SECRET` | Secret used to sign JWTs |
 | `JWT_EXPIRES_IN` | Token lifetime, e.g. `1d`, `12h` |
 | `BCRYPT_SALT_ROUNDS` | bcrypt cost factor (default `10`) |
+| `EXCHANGE_RATE_PROVIDER` | `live` (default) or `static` (built-in rates only, no network) |
+| `EXCHANGE_RATE_API_URL` | Rate source (default `https://open.er-api.com/v6/latest/USD`, free, no key) |
+| `EXCHANGE_RATE_CACHE_MINUTES` | How long live rates are cached (default `60`) |
 
 ### 4. Create the database tables
 ```bash
 npm run db:migrate
 ```
 (Prisma creates the `digital_wallet` database if it does not exist.)
+
+> **Windows:** stop the running server (Ctrl + C) before running migrations. The running server keeps Prisma's engine file open, so Prisma can't regenerate its client and the migration stops part-way.
+
+Other database scripts:
+
+| Script | What it does |
+|--------|--------------|
+| `npm run db:migrate` | Apply migrations in development (and regenerate the Prisma client) |
+| `npm run db:deploy` | Apply pending migrations only, e.g. in production |
+| `npm run db:studio` | Open Prisma Studio to browse the tables in a browser |
 
 ### 5. Run
 ```bash
@@ -86,9 +96,9 @@ All responses share one shape:
 
 #### `POST /auth/register`
 ```json
-{ "name": "Alice", "email": "alice@example.com", "password": "secret123" }
+{ "name": "Alice", "email": "alice@example.com", "password": "secret123", "currency": "USD" }
 ```
-Rules: name 2–100 chars; valid email (stored lowercase); password 8–72 chars with at least one letter and one number.
+Rules: name 2–100 chars; `currency` is optional (default `USD`) and sets the wallet currency; valid email (stored lowercase); password 8–72 chars with at least one letter and one number.
 
 Responses: `201` created (returns `user` and `token`), `400` validation failed, `409` email already registered.
 
@@ -105,12 +115,13 @@ Responses: `200` user details, `401` missing, invalid or expired token.
 
 ### Wallet
 
-Every user gets exactly one wallet, created automatically in the same database transaction as their account (the database also enforces one wallet per user). New wallets start at `0.00` in `USD`. Amounts are returned as strings with 2 decimals so no precision is lost.
+Every user gets exactly one wallet, created automatically in the same database transaction as their account (the database also enforces one wallet per user). New wallets start at `0.00` in the currency chosen at registration (default `USD`). Amounts are returned as strings with 2 decimals so no precision is lost.
 
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
 | GET | `/wallet` | Bearer token | Get the user's wallet |
 | GET | `/wallet/balance` | Bearer token | Get the current balance |
+| PATCH | `/wallet/currency` | Bearer token | Change wallet currency (converts the balance) |
 
 #### `GET /wallet`
 ```json
@@ -133,6 +144,28 @@ Every user gets exactly one wallet, created automatically in the same database t
 { "success": true, "data": { "balance": "0.00", "currency": "USD" } }
 ```
 
+### Currencies (multi-currency support)
+
+Supported: `USD, EUR, GBP, INR, JPY, AUD, CAD, CHF, CNY, SGD, AED`
+
+| Method | Endpoint | Auth | Description |
+|--------|----------|------|-------------|
+| GET | `/currencies` | No | List supported currencies |
+| GET | `/currencies/rates?base=USD` | No | Exchange rates against a base currency |
+| GET | `/currencies/convert?amount=100&from=USD&to=INR` | No | Convert an amount |
+
+**How it works**
+- **Wallet currency:** chosen at registration (`"currency": "INR"`) or changed later with `PATCH /wallet/currency`. Changing it converts the balance and records two `CURRENCY_CONVERSION` transactions (DEBIT in the old currency, CREDIT in the new) so the history stays complete.
+- **Convert on the fly:** deposit, withdraw and transfer accept an optional `currency` for the amount. `{ "amount": 100, "currency": "EUR" }` into a USD wallet credits 107.14 USD.
+- **Cross-currency transfers:** the sender is debited in their currency and the recipient credited in theirs. Alice (USD) sending 50 gives Priya (INR) 4619.52 INR.
+- **Audit:** converted transactions store `originalAmount`, `originalCurrency` and the `exchangeRate` used. Responses include a `conversion` block.
+- **Rates:** live from [open.er-api.com](https://open.er-api.com) (free, no API key), cached for 60 minutes. If the API is unreachable, the last live rates are used, then a built-in snapshot, so the app works offline. Each response says which: `live`, `cached` or `fallback`.
+- **The API only supplies rates; the app does the conversion.** open.er-api.com is called once (then cached) to get the rate table. Every conversion is calculated locally by this app using that table, so converting an amount never makes a network call.
+- **No currency package:** rates are fetched with Node's built-in `fetch` (see `src/modules/currency/currency.service.js`). The built-in snapshot lives in `src/config/currencies.js`.
+- **Conversion formula:** all rates are per 1 USD, so `converted = amount × rate[to] ÷ rate[from]`, calculated with Prisma's `Decimal` type (no floating-point errors). Example: 100 EUR → USD = 100 × 1 ÷ 0.93337 = 107.14.
+- **Rounding:** converted amounts are rounded half-up to 2 decimals. An amount that rounds to `0.00` (e.g. 0.01 INR into USD) is rejected.
+- **No network inside DB transactions:** rates are fetched first, then the wallet is locked and the conversion applied, so a slow rate API never holds a database lock.
+
 ### Transactions
 
 | Method | Endpoint | Auth | Description |
@@ -148,12 +181,14 @@ Every user gets exactly one wallet, created automatically in the same database t
 ```json
 // POST /transactions/deposit and /transactions/withdraw
 { "amount": 500, "description": "Salary" }
+{ "amount": 100, "currency": "EUR" }   // converted into your wallet currency
 
 // POST /transactions/transfer
 { "recipientEmail": "bob@example.com", "amount": 50, "description": "Dinner" }
+{ "recipientEmail": "bob@example.com", "amount": 10, "currency": "GBP" }   // each side converted to its own currency
 ```
 
-Successful calls return `201` with the recorded `transaction` and your new `balance`. Errors: `400` validation failed, insufficient funds, or transfer to yourself; `404` recipient not found.
+Successful calls return `201` with the recorded `transaction` and your new `balance`. Errors: `400` validation failed, insufficient funds, transfer to yourself, or amount too small after conversion; `404` recipient not found.
 
 #### Transaction history: `GET /transactions`
 
@@ -162,7 +197,7 @@ Successful calls return `201` with the recorded `transaction` and your new `bala
 | `page` | 1, 2, ... | `1` |
 | `limit` | 1–100 | `20` |
 | `type` | `CREDIT`, `DEBIT` | all |
-| `category` | `DEPOSIT`, `WITHDRAWAL`, `TRANSFER_IN`, `TRANSFER_OUT` | all |
+| `category` | `DEPOSIT`, `WITHDRAWAL`, `TRANSFER_IN`, `TRANSFER_OUT`, `CURRENCY_CONVERSION` | all |
 | `from`, `to` | date (`2026-12-01`) or date-time; both inclusive | none |
 | `sort` | `asc`, `desc` | `desc` (newest first) |
 
@@ -201,10 +236,11 @@ Example: `GET /transactions?type=DEBIT&from=2026-12-01&to=2026-12-31&page=1&limi
 | Field | Meaning |
 |-------|---------|
 | `type` | Direction: `CREDIT` (money in) or `DEBIT` (money out) |
-| `category` | Reason: `DEPOSIT`, `WITHDRAWAL`, `TRANSFER_IN`, `TRANSFER_OUT` |
+| `category` | Reason: `DEPOSIT`, `WITHDRAWAL`, `TRANSFER_IN`, `TRANSFER_OUT`, `CURRENCY_CONVERSION` |
 | `amount` | Always positive; direction comes from `type` |
 | `balanceAfter` | Wallet balance right after this transaction (running balance) |
 | `reference` | Operation id. Both rows of a transfer share it |
+| `originalAmount`, `originalCurrency`, `exchangeRate` | Set when the amount was converted; `null` otherwise |
 | `counterparty` | The other user in a transfer; `null` for deposits and withdrawals |
 | `createdAt` | Timestamp |
 
@@ -218,20 +254,90 @@ Example: `GET /transactions?type=DEBIT&from=2026-12-01&to=2026-12-31&page=1&limi
 
 ## Postman
 
-Import `docs/postman_collection.json`. The **Login** and **Register** requests save the token to a collection variable automatically, so **Me** works right after.
+Import `docs/postman_collection.json`. It has folders for **Auth**, **Wallet**, **Transactions** and **Currencies**.
+
+- **Register** and **Login** save the token to the `token` collection variable, and every protected request uses it automatically.
+- **History** saves the first transaction's id to `transactionId`, so **Get Transaction by ID** works right after.
+- The base URL is the `baseUrl` collection variable (`http://localhost:3000/api/v1`). Change it if you use a different port.
+- To transfer, change `recipientEmail` in the request body to another registered user.
 
 ## Project structure
 ```
 src/
-├── config/          # env loading, Prisma client, Swagger setup
+├── config/          # env, Prisma client, Swagger, currencies
 ├── middlewares/     # auth, validate, errorHandler
 ├── modules/
 │   ├── auth/        # routes, controller, service, validation
-│   ├── wallet/      # routes, controller, service
-│   └── transaction/ # deposit, withdraw, transfer, history
-├── utils/           # ApiError, money formatting
+│   ├── wallet/      # routes, controller, service, validation
+│   ├── transaction/ # deposit, withdraw, transfer, history
+│   └── currency/    # supported currencies, exchange rates, conversion
+├── utils/           # ApiError, money formatting, shared validators
 ├── app.js           # Express app
 └── server.js        # entry point
 prisma/              # schema and migrations
 docs/                # OpenAPI spec (swagger.yaml) and Postman collection
 ```
+
+## Dependencies and external sources
+
+Everything this project uses that was not written for it.
+
+### Runtime packages (npm)
+
+| Package | Used for |
+|---------|----------|
+| [express](https://expressjs.com) 5 | HTTP server and routing |
+| [@prisma/client](https://www.prisma.io) 6 | Database access (also provides the `Decimal` type used for all money maths) |
+| [bcryptjs](https://www.npmjs.com/package/bcryptjs) | Password hashing |
+| [jsonwebtoken](https://www.npmjs.com/package/jsonwebtoken) | Creating and verifying JWTs |
+| [zod](https://zod.dev) 4 | Request validation |
+| [dotenv](https://www.npmjs.com/package/dotenv) | Loading `.env` into environment variables |
+| [helmet](https://helmetjs.github.io) | Security-related HTTP headers |
+| [cors](https://www.npmjs.com/package/cors) | Cross-origin requests |
+| [morgan](https://www.npmjs.com/package/morgan) | Request logging in the console |
+| [swagger-ui-express](https://www.npmjs.com/package/swagger-ui-express) | Serving the interactive docs at `/api-docs` |
+| [yaml](https://www.npmjs.com/package/yaml) | Reading `docs/swagger.yaml` |
+
+### Development packages
+
+| Package | Used for |
+|---------|----------|
+| [prisma](https://www.prisma.io) (CLI) | Schema, migrations, client generation, Prisma Studio |
+| [nodemon](https://nodemon.io) | Restarting the server on file changes (`npm run dev`) |
+
+Exact versions are pinned in `package.json` and `package-lock.json`.
+
+### Node.js built-ins (no package)
+
+| Module | Used for |
+|--------|----------|
+| `fetch`, `AbortSignal.timeout` | Calling the exchange rate API with a 5-second timeout |
+| `crypto.randomUUID` | Transaction `reference` ids |
+| `fs`, `path` | Loading the Swagger spec |
+
+### External services
+
+| Service | Used for | Notes |
+|---------|----------|-------|
+| [open.er-api.com](https://open.er-api.com) (ExchangeRate-API's open endpoint) | Live exchange rates | Free, no API key. The only outside service the app calls at runtime. It supplies rates only; all conversion is done by this app. Rates update daily. Optional: with `EXCHANGE_RATE_PROVIDER=static` or when the API is unreachable, the app uses the built-in snapshot in `src/config/currencies.js` (taken from the same API on 2026-12-18). |
+
+### Tools (not part of the running app)
+
+| Tool | Used for |
+|------|----------|
+| [PostgreSQL](https://www.postgresql.org) | Database |
+| [Postman](https://www.postman.com) | Manual API testing (collection in `docs/`) |
+| [Swagger UI](https://swagger.io/tools/swagger-ui/) / OpenAPI 3.0 | API documentation format and viewer |
+| [@apidevtools/swagger-cli](https://www.npmjs.com/package/@apidevtools/swagger-cli) | Checking that `docs/swagger.yaml` is a valid spec (`npx @apidevtools/swagger-cli validate docs/swagger.yaml`); not installed as a dependency |
+
+## Assumptions and limitations
+
+- **Deposits and withdrawals are simulated.** No bank or payment gateway is connected. Adding funds credits the wallet directly, and withdrawing debits it.
+- **Transfers are internal.** Money can only be sent to another registered user, identified by email.
+- **Every currency uses 2 decimal places,** including JPY, which normally has none, to keep storage and maths uniform.
+- **Exchange rates are cached in memory** in the server process. Each server instance keeps its own cache, and it resets on restart.
+- **Exchange rates update once a day** at the source, so they are indicative, not real-time market rates.
+- **Per-transaction maximum** is `1000000` in the currency given. Daily limits come with fraud detection (F2).
+- **JWTs are stateless.** There is no logout, token revocation or refresh token. A token is valid until it expires (`JWT_EXPIRES_IN`).
+- **No automated test suite yet.** Each module was tested manually and with scripted HTTP calls, including the concurrency checks described above.
+- **Swagger UI is served before `helmet`** because helmet's Content Security Policy would block the Swagger UI assets. All API routes still get helmet's headers.

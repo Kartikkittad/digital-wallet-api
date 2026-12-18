@@ -59,7 +59,7 @@
             "url": "{{baseUrl}}/auth/register",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Alice\",\n  \"email\": \"alice@example.com\",\n  \"password\": \"secret123\"\n}"
+              "raw": "{\n  \"name\": \"Alice\",\n  \"email\": \"alice@example.com\",\n  \"password\": \"secret123\",\n  \"currency\": \"USD\"\n}"
             }
           }
         },
@@ -120,6 +120,23 @@
             "method": "GET",
             "url": "{{baseUrl}}/wallet/balance"
           }
+        },
+        {
+          "name": "Change Currency",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/wallet/currency",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currency\": \"INR\"\n}"
+            }
+          }
         }
       ]
     },
@@ -174,6 +191,40 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"recipientEmail\": \"bob@example.com\",\n  \"amount\": 50,\n  \"description\": \"Dinner\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Add Funds in Another Currency",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/transactions/deposit",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 100,\n  \"currency\": \"EUR\",\n  \"description\": \"Converted to wallet currency\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Transfer in Another Currency",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/transactions/transfer",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recipientEmail\": \"bob@example.com\",\n  \"amount\": 10,\n  \"currency\": \"GBP\",\n  \"description\": \"Converted for both sides\"\n}"
             }
           }
         },
@@ -247,6 +298,87 @@
           "request": {
             "method": "GET",
             "url": "{{baseUrl}}/transactions/{{transactionId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Currencies",
+      "item": [
+        {
+          "name": "List Currencies",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/currencies",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "currencies"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Exchange Rates",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/currencies/rates?base=USD",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "currencies",
+                "rates"
+              ],
+              "query": [
+                {
+                  "key": "base",
+                  "value": "USD"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Convert",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/currencies/convert?amount=100&from=USD&to=INR",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "currencies",
+                "convert"
+              ],
+              "query": [
+                {
+                  "key": "amount",
+                  "value": "100"
+                },
+                {
+                  "key": "from",
+                  "value": "USD"
+                },
+                {
+                  "key": "to",
+                  "value": "INR"
+                }
+              ]
+            }
           }
         }
       ]

@@ -10,4 +10,9 @@ const getBalance = async (req, res) => {
   res.json({ success: true, data: balance });
 };
 
-module.exports = { getWallet, getBalance };
+const changeCurrency = async (req, res) => {
+  const data = await walletService.changeCurrency(req.user.id, req.body.currency);
+  res.json({ success: true, message: `Wallet currency changed to ${req.body.currency}`, data });
+};
+
+module.exports = { getWallet, getBalance, changeCurrency };

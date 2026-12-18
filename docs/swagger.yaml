@@ -22,6 +22,8 @@ tags:
     description: Each user has exactly one wallet, created automatically at registration
   - name: Transactions
     description: Add funds, withdraw, transfer and view history. Every balance change is recorded as a transaction.
+  - name: Currencies
+    description: Supported currencies, live exchange rates and conversion (public, no login)
   - name: Health
 
 paths:
@@ -151,6 +153,113 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /wallet/currency:
+    patch:
+      tags: [Wallet]
+      summary: Change wallet currency
+      description: |
+        Switches your wallet to another currency and converts the balance at the current rate.
+        A non-zero balance is recorded as two CURRENCY_CONVERSION transactions
+        (DEBIT in the old currency, CREDIT in the new) sharing one reference.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currency]
+              properties:
+                currency: { $ref: '#/components/schemas/CurrencyCode' }
+              example: { currency: INR }
+      responses:
+        '200':
+          description: Currency changed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Wallet currency changed to INR }
+                  data:
+                    type: object
+                    properties:
+                      wallet: { $ref: '#/components/schemas/Wallet' }
+                      conversion:
+                        type: object
+                        properties:
+                          from: { type: object, properties: { currency: { type: string, example: USD }, balance: { type: string, example: '100.00' } } }
+                          to: { type: object, properties: { currency: { type: string, example: INR }, balance: { type: string, example: '9239.05' } } }
+                          rate: { type: string, example: '92.390491' }
+                          ratesSource: { type: string, enum: [live, cached, fallback] }
+                          ratesUpdatedAt: { type: string, format: date-time }
+        '400':
+          description: Invalid currency, or wallet already uses it
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { success: false, message: Wallet already uses INR }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /currencies:
+    get:
+      tags: [Currencies]
+      summary: List supported currencies
+      responses:
+        '200':
+          description: Supported currencies
+          content:
+            application/json:
+              example:
+                success: true
+                data: { currencies: [{ code: USD, name: US Dollar }, { code: INR, name: Indian Rupee }] }
+
+  /currencies/rates:
+    get:
+      tags: [Currencies]
+      summary: Exchange rates
+      description: |
+        Rates for every supported currency against `base`. Live rates come from open.er-api.com and are
+        cached for an hour. If the API can't be reached, the last live rates (`cached`) or a built-in
+        snapshot (`fallback`) are used, so the API keeps working offline.
+      parameters:
+        - name: base
+          in: query
+          schema: { $ref: '#/components/schemas/CurrencyCode' }
+      responses:
+        '200':
+          description: Rate table
+          content:
+            application/json:
+              example:
+                success: true
+                data: { base: USD, rates: { USD: 1, EUR: 0.93337, INR: 92.390491 }, source: live, updatedAt: '2026-12-18T00:02:31.000Z' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+
+  /currencies/convert:
+    get:
+      tags: [Currencies]
+      summary: Convert an amount
+      parameters:
+        - { name: amount, in: query, required: true, schema: { type: string, example: '100' } }
+        - { name: from, in: query, required: true, schema: { $ref: '#/components/schemas/CurrencyCode' } }
+        - { name: to, in: query, required: true, schema: { type: string, enum: [USD, EUR, GBP, INR, JPY, AUD, CAD, CHF, CNY, SGD, AED], example: INR } }
+      responses:
+        '200':
+          description: Converted amount
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  from: { currency: USD, amount: '100.00' }
+                  to: { currency: INR, amount: '9239.05' }
+                  rate: '92.390491'
+                  source: live
+                  ratesUpdatedAt: '2026-12-18T00:02:31.000Z'
+        '400': { $ref: '#/components/responses/ValidationError' }
+
   /transactions:
     get:
       tags: [Transactions]
@@ -163,7 +272,7 @@ paths:
         - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
         - { name: type, in: query, schema: { type: string, enum: [CREDIT, DEBIT] } }
-        - { name: category, in: query, schema: { type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT] } }
+        - { name: category, in: query, schema: { type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT, CURRENCY_CONVERSION] } }
         - name: from
           in: query
           description: Start date or date-time (inclusive), e.g. 2026-12-01
@@ -272,7 +381,7 @@ paths:
     post:
       tags: [Transactions]
       summary: Transfer funds to another user
-      description: Moves money to the wallet of the user with recipientEmail. Writes two transactions sharing one reference (TRANSFER_OUT for you, TRANSFER_IN for the recipient). Both balances change together or not at all.
+      description: Moves money to the wallet of the user with recipientEmail, converting between currencies when the wallets differ. Writes two transactions sharing one reference (TRANSFER_OUT for you, TRANSFER_IN for the recipient). Both balances change together or not at all.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -335,6 +444,8 @@ components:
           maxLength: 72
           description: Must contain at least one letter and one number.
           example: secret123
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
 
     LoginRequest:
       type: object
@@ -350,6 +461,11 @@ components:
         name: { type: string }
         email: { type: string, format: email }
         createdAt: { type: string, format: date-time }
+        wallet:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            currency: { type: string, example: USD }
 
     Wallet:
       type: object
@@ -369,13 +485,42 @@ components:
         - { type: number, example: 100.5 }
         - { type: string, example: '100.50' }
 
+    CurrencyCode:
+      type: string
+      enum: [USD, EUR, GBP, INR, JPY, AUD, CAD, CHF, CNY, SGD, AED]
+      default: USD
+      description: Wallet currency (case-insensitive)
+
+    Conversion:
+      type: object
+      nullable: true
+      description: Present when the amount was converted; null otherwise
+      properties:
+        from:
+          type: object
+          properties:
+            currency: { type: string, example: EUR }
+            amount: { type: string, example: '100.00' }
+        to:
+          type: object
+          properties:
+            currency: { type: string, example: USD }
+            amount: { type: string, example: '107.14' }
+        rate: { type: string, example: '1.07138648' }
+        ratesSource: { type: string, enum: [live, cached, fallback] }
+        ratesUpdatedAt: { type: string, format: date-time }
+
     AmountRequest:
       type: object
       required: [amount]
       properties:
         amount: { $ref: '#/components/schemas/Amount' }
+        currency:
+          type: string
+          enum: [USD, EUR, GBP, INR, JPY, AUD, CAD, CHF, CNY, SGD, AED]
+          description: Currency the amount is given in. Defaults to your wallet's currency; converted if different.
         description: { type: string, maxLength: 255, example: Salary }
-      example: { amount: 500, description: Salary }
+      example: { amount: 100, currency: EUR, description: Salary }
 
     TransferRequest:
       type: object
@@ -383,6 +528,12 @@ components:
       properties:
         recipientEmail: { type: string, format: email, example: bob@example.com }
         amount: { $ref: '#/components/schemas/Amount' }
+        currency:
+          type: string
+          enum: [USD, EUR, GBP, INR, JPY, AUD, CAD, CHF, CNY, SGD, AED]
+          description: |
+            Currency the amount is given in (defaults to your wallet's currency).
+            You are debited in your currency and the recipient is credited in theirs.
         description: { type: string, maxLength: 255, example: Dinner }
       example: { recipientEmail: bob@example.com, amount: 50, description: Dinner }
 
@@ -391,12 +542,15 @@ components:
       properties:
         id: { type: string, format: uuid }
         type: { type: string, enum: [CREDIT, DEBIT] }
-        category: { type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT] }
+        category: { type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT, CURRENCY_CONVERSION] }
         amount: { type: string, example: '50.00' }
         currency: { type: string, example: USD }
         balanceAfter: { type: string, example: '450.00', description: Wallet balance right after this transaction }
         reference: { type: string, format: uuid, description: Shared by both sides of a transfer }
         counterpartyWalletId: { type: string, format: uuid, nullable: true }
+        originalAmount: { type: string, nullable: true, example: '100.00', description: Amount before conversion (null if not converted) }
+        originalCurrency: { type: string, nullable: true, example: EUR }
+        exchangeRate: { type: string, nullable: true, example: '1.07138648', description: Units of currency per 1 originalCurrency }
         description: { type: string, nullable: true }
         createdAt: { type: string, format: date-time }
 
@@ -446,6 +600,7 @@ components:
           type: object
           properties:
             transaction: { $ref: '#/components/schemas/Transaction' }
+            conversion: { $ref: '#/components/schemas/Conversion' }
             balance: { type: string, example: '450.00' }
             currency: { type: string, example: USD }
 
@@ -463,6 +618,12 @@ components:
               properties:
                 name: { type: string, example: Bob }
                 email: { type: string, example: bob@example.com }
+                received:
+                  type: object
+                  properties:
+                    amount: { type: string, example: '4619.52' }
+                    currency: { type: string, example: INR }
+            conversion: { $ref: '#/components/schemas/Conversion' }
             balance: { type: string, example: '450.00' }
             currency: { type: string, example: USD }
 
